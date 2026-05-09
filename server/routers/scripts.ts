@@ -1,0 +1,516 @@
+import { z } from "zod";
+import { protectedProcedure, router } from "../_core/trpc";
+import {
+  createScript,
+  createScene,
+  deleteScene,
+  getScenesByScript,
+  getScriptById,
+  getScriptsByProject,
+  getProjectById,
+  getRoadmapPagesByProject,
+  updateRoadmapPage,
+  updateScene,
+  updateScript,
+} from "../db";
+import { invokeLLM } from "../_core/llm";
+import { TRPCError } from "@trpc/server";
+
+const NATURAL_MARKETING_VIDEO_RULES = `
+Video style rules:
+- Write for a realistic marketing video, not a slide deck or PowerPoint.
+- The viewer must never hear or see production labels like "scene one", "scene 1", "slide", "chapter", or "section".
+- Scene titles are internal planning handles only. Make them short content beats, not labels.
+- Narration must sound like a confident brand narrator speaking naturally.
+- Educate first and sell second. Be helpful, grounded, and specific; avoid hype, gimmicks, jokes, and filler.
+- Visual notes must describe real footage, product/action shots, subtle motion, and supporting graphics. Do not ask for visible scene numbers, title cards, or script labels.
+`.trim();
+
+export const scriptsRouter = router({
+  listByProject: protectedProcedure
+    .input(z.object({ projectId: z.number() }))
+    .query(({ input }) => getScriptsByProject(input.projectId)),
+
+  get: protectedProcedure
+    .input(z.object({ id: z.number() }))
+    .query(({ input }) => getScriptById(input.id)),
+
+  create: protectedProcedure
+    .input(
+      z.object({
+        projectId: z.number(),
+        title: z.string().min(1).max(255),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      createScript({ ...input, userId: ctx.user.id })
+    ),
+
+  update: protectedProcedure
+    .input(
+      z.object({
+        id: z.number(),
+        title: z.string().optional(),
+        status: z.enum(["draft", "enhanced", "approved", "archived"]).optional(),
+        totalDurationEstimate: z.number().optional(),
+      })
+    )
+    .mutation(({ input }) => {
+      const { id, ...data } = input;
+      return updateScript(id, data);
+    }),
+
+  // ── Scenes ──────────────────────────────────────────────────────────────────
+
+  getScenes: protectedProcedure
+    .input(z.object({ scriptId: z.number() }))
+    .query(({ input }) => getScenesByScript(input.scriptId)),
+
+  addScene: protectedProcedure
+    .input(
+      z.object({
+        scriptId: z.number(),
+        position: z.number(),
+        title: z.string().optional(),
+        narration: z.string().min(1),
+        visualNotes: z.string().optional(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const charCount = input.narration.length;
+      const durationEstimate = charCount / 14.5;
+      return createScene({ ...input, charCount, durationEstimate });
+    }),
+
+  updateScene: protectedProcedure
+    .input(
+      z.object({
+        id: z.number(),
+        title: z.string().optional(),
+        narration: z.string().optional(),
+        visualNotes: z.string().optional(),
+        position: z.number().optional(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const { id, ...data } = input;
+      const updates: Record<string, unknown> = { ...data };
+      if (data.narration) {
+        updates.charCount = data.narration.length;
+        updates.durationEstimate = data.narration.length / 14.5;
+      }
+      return updateScene(id, updates as Parameters<typeof updateScene>[1]);
+    }),
+
+  deleteScene: protectedProcedure
+    .input(z.object({ id: z.number() }))
+    .mutation(({ input }) => deleteScene(input.id)),
+
+  // ── AI Generation ───────────────────────────────────────────────────────────
+
+  generateScript: protectedProcedure
+    .input(
+      z.object({
+        projectName: z.string(),
+        pageUrl: z.string().optional(),
+        tone: z.string().optional(),
+        targetAudience: z.string().optional(),
+        conversionGoal: z.string().optional(),
+        durationTarget: z.number().default(180),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const systemPrompt = `You are a professional video script writer specialising in conversion-focused digital marketing videos. 
+You write scripts that educate first and sell second. The tone is confident, helpful, and never pushy.
+Each script must have 5–7 natural video beats. Return valid JSON only.
+
+${NATURAL_MARKETING_VIDEO_RULES}`;
+
+      const userPrompt = `Write a ${input.durationTarget}-second video script for a page called "${input.projectName}".
+${input.pageUrl ? `Page URL: ${input.pageUrl}` : ""}
+Tone: ${input.tone || "professional"}
+Target audience: ${input.targetAudience || "business owners and decision makers"}
+Conversion goal: ${input.conversionGoal || "get the viewer to book a free consultation"}
+
+Return a JSON object with this exact structure:
+{
+  "title": "Script title",
+  "scenes": [
+    {
+      "position": 0,
+      "title": "Internal beat name",
+      "narration": "The spoken narration text",
+      "visualNotes": "Realistic visual direction; no visible scene labels"
+    }
+  ]
+}`;
+
+      const response = await invokeLLM({
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: "video_script",
+            strict: true,
+            schema: {
+              type: "object",
+              properties: {
+                title: { type: "string" },
+                scenes: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      position: { type: "integer" },
+                      title: { type: "string" },
+                      narration: { type: "string" },
+                      visualNotes: { type: "string" },
+                    },
+                    required: ["position", "title", "narration", "visualNotes"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["title", "scenes"],
+              additionalProperties: false,
+            },
+          },
+        },
+      });
+
+      const rawContent = response.choices[0]?.message?.content;
+      const content = typeof rawContent === "string" ? rawContent : null;
+      if (!content) throw new Error("No response from LLM");
+      return JSON.parse(content) as { title: string; scenes: Array<{ position: number; title: string; narration: string; visualNotes: string }> };
+    }),
+
+  // Generate a complete script (with scenes) from a roadmap page in a single call.
+  // This is the "one-click write script" entry point used from the Roadmap page.
+  generateForPage: protectedProcedure
+    .input(
+      z.object({
+        projectId: z.number(),
+        roadmapPageId: z.number(),
+        durationSeconds: z.number().min(15).max(600).default(60),
+        extraInstructions: z.string().max(2000).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const project = await getProjectById(input.projectId);
+      if (!project) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
+      }
+
+      const allPages = await getRoadmapPagesByProject(input.projectId);
+      const page = allPages.find((p) => p.id === input.roadmapPageId);
+      if (!page) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Roadmap page not found" });
+      }
+
+      // Roughly: 2.4 words/sec spoken, ~14.5 chars/word average
+      const targetWords = Math.round(input.durationSeconds * 2.4);
+      const sceneCount = Math.max(3, Math.min(8, Math.round(input.durationSeconds / 15)));
+
+      const systemPrompt = `You are a professional video script writer specialising in conversion-focused digital marketing videos. 
+You write scripts that educate first and sell second. Tone is confident, helpful, and never pushy. 
+Return valid JSON only. Each scene's narration is what the presenter actually says — write it as natural spoken English, not bullet points.
+
+${NATURAL_MARKETING_VIDEO_RULES}`;
+
+      const userPrompt = `Write a video script for the page "${page.pageName}" of ${project.name}.
+
+Page URL: ${page.pageUrl ?? "(no url)"}
+Project description: ${project.description ?? "(none)"}
+Project tone: ${project.tone ?? "professional"}
+Target audience: ${project.targetAudience ?? "business owners and decision makers"}
+Conversion goal: ${project.conversionGoal ?? "book a free consultation"}
+
+Video target duration: ${input.durationSeconds} seconds (~${targetWords} spoken words total)
+Number of video beats: ${sceneCount}
+${input.extraInstructions ? `\nExtra instructions from the user: ${input.extraInstructions}\n` : ""}
+
+Return JSON with this exact structure:
+{
+  "title": "Concise script title",
+  "scenes": [
+    {
+      "position": 0,
+      "title": "Internal beat name",
+      "narration": "What the presenter actually says",
+      "visualNotes": "Realistic visual direction; no visible scene labels"
+    }
+  ]
+}`;
+
+      const response = await invokeLLM({
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: "video_script",
+            strict: true,
+            schema: {
+              type: "object",
+              properties: {
+                title: { type: "string" },
+                scenes: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      position: { type: "integer" },
+                      title: { type: "string" },
+                      narration: { type: "string" },
+                      visualNotes: { type: "string" },
+                    },
+                    required: ["position", "title", "narration", "visualNotes"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["title", "scenes"],
+              additionalProperties: false,
+            },
+          },
+        },
+      });
+
+      const rawContent = response.choices[0]?.message?.content;
+      const content = typeof rawContent === "string" ? rawContent : null;
+      if (!content) {
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Empty AI response" });
+      }
+      const parsed = JSON.parse(content) as {
+        title: string;
+        scenes: Array<{ position: number; title: string; narration: string; visualNotes: string }>;
+      };
+
+      // Persist: create script row, then create scenes, then update roadmap page
+      const script = await createScript({
+        projectId: input.projectId,
+        userId: ctx.user.id,
+        title: parsed.title || `${page.pageName} — ${input.durationSeconds}s script`,
+      });
+
+      let totalDuration = 0;
+      for (const scene of parsed.scenes) {
+        const charCount = scene.narration.length;
+        const durationEstimate = charCount / 14.5;
+        totalDuration += durationEstimate;
+        await createScene({
+          scriptId: script.id,
+          position: scene.position,
+          title: scene.title,
+          narration: scene.narration,
+          visualNotes: scene.visualNotes,
+          charCount,
+          durationEstimate,
+        });
+      }
+
+      await updateScript(script.id, { totalDurationEstimate: totalDuration });
+      await updateRoadmapPage(page.id, { scriptStatus: "draft" });
+
+      return { scriptId: script.id, sceneCount: parsed.scenes.length, durationEstimate: totalDuration };
+    }),
+
+  enhanceScript: protectedProcedure
+    .input(
+      z.object({
+        scenes: z.array(
+          z.object({
+            position: z.number(),
+            title: z.string(),
+            narration: z.string(),
+            visualNotes: z.string().optional(),
+          })
+        ),
+        tone: z.string().optional(),
+        targetAudience: z.string().optional(),
+        conversionGoal: z.string().optional(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const scriptText = input.scenes
+        .map(s => `Beat ${s.position + 1} — ${s.title}:\n${s.narration}`)
+        .join("\n\n");
+
+      const response = await invokeLLM({
+        messages: [
+          {
+            role: "system",
+            content: `You are an expert video script editor. Improve the given script for better engagement, clarity, and conversion. 
+Keep the same structure and scene count. Make the narration more natural, energetic, and persuasive without being salesy.
+Return valid JSON only.
+
+${NATURAL_MARKETING_VIDEO_RULES}`,
+          },
+          {
+            role: "user",
+            content: `Enhance this script:
+Tone: ${input.tone || "professional"}
+Audience: ${input.targetAudience || "business owners"}
+Goal: ${input.conversionGoal || "book a consultation"}
+
+${scriptText}
+
+Return JSON with the same structure: { "scenes": [{ "position": 0, "title": "...", "narration": "...", "visualNotes": "..." }] }`,
+          },
+        ],
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: "enhanced_script",
+            strict: true,
+            schema: {
+              type: "object",
+              properties: {
+                scenes: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      position: { type: "integer" },
+                      title: { type: "string" },
+                      narration: { type: "string" },
+                      visualNotes: { type: "string" },
+                    },
+                    required: ["position", "title", "narration", "visualNotes"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["scenes"],
+              additionalProperties: false,
+            },
+          },
+        },
+      });
+
+      const rawContent = response.choices[0]?.message?.content;
+      const content = typeof rawContent === "string" ? rawContent : null;
+      if (!content) throw new Error("No response from LLM");
+      return JSON.parse(content) as { scenes: Array<{ position: number; title: string; narration: string; visualNotes: string }> };
+    }),
+
+  // Generate and persist a script from a free-form idea (scratch path in the Create Video wizard).
+  generateFromIdea: protectedProcedure
+    .input(
+      z.object({
+        projectId: z.number(),
+        videoTitle: z.string().min(1),
+        videoIdea: z.string().optional(),
+        durationSeconds: z.number().min(15).max(600).default(60),
+        extraInstructions: z.string().max(2000).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const targetWords = Math.round(input.durationSeconds * 2.4);
+      const sceneCount = Math.max(3, Math.min(8, Math.round(input.durationSeconds / 15)));
+
+      const systemPrompt = `You are a professional video script writer specialising in engaging, conversion-focused videos.
+Write scripts that educate first and sell second. Tone is confident, helpful, and never pushy.
+Return valid JSON only. Each scene's narration is what the presenter actually says — write it as natural spoken English, not bullet points.
+
+${NATURAL_MARKETING_VIDEO_RULES}`;
+
+      const userPrompt = `Write a video script for the following idea.
+
+Video title: "${input.videoTitle}"
+${input.videoIdea ? `Idea / brief: ${input.videoIdea}` : ""}
+Target duration: ${input.durationSeconds} seconds (~${targetWords} spoken words total)
+Number of video beats: ${sceneCount}
+${input.extraInstructions ? `\nExtra instructions: ${input.extraInstructions}\n` : ""}
+
+Return JSON with this exact structure:
+{
+  "title": "Concise script title",
+  "scenes": [
+    {
+      "position": 0,
+      "title": "Internal beat name",
+      "narration": "What the presenter actually says",
+      "visualNotes": "Realistic visual direction; no visible scene labels"
+    }
+  ]
+}`;
+
+      const response = await invokeLLM({
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: "video_script",
+            strict: true,
+            schema: {
+              type: "object",
+              properties: {
+                title: { type: "string" },
+                scenes: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      position: { type: "integer" },
+                      title: { type: "string" },
+                      narration: { type: "string" },
+                      visualNotes: { type: "string" },
+                    },
+                    required: ["position", "title", "narration", "visualNotes"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["title", "scenes"],
+              additionalProperties: false,
+            },
+          },
+        },
+      });
+
+      const rawContent2 = response.choices[0]?.message?.content;
+      const content2 = typeof rawContent2 === "string" ? rawContent2 : null;
+      if (!content2) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Empty AI response" });
+
+      const parsed = JSON.parse(content2) as {
+        title: string;
+        scenes: Array<{ position: number; title: string; narration: string; visualNotes: string }>;
+      };
+
+      // Persist script + scenes
+      const script = await createScript({
+        projectId: input.projectId,
+        userId: ctx.user.id,
+        title: parsed.title || input.videoTitle,
+      });
+
+      let totalDuration = 0;
+      for (const scene of parsed.scenes) {
+        const charCount = scene.narration.length;
+        const durationEstimate = charCount / 14.5;
+        totalDuration += durationEstimate;
+        await createScene({
+          scriptId: script.id,
+          position: scene.position,
+          title: scene.title,
+          narration: scene.narration,
+          visualNotes: scene.visualNotes,
+          charCount,
+          durationEstimate,
+        });
+      }
+
+      await updateScript(script.id, { totalDurationEstimate: totalDuration });
+
+      return { scriptId: script.id, sceneCount: parsed.scenes.length, durationEstimate: totalDuration };
+    }),
+});

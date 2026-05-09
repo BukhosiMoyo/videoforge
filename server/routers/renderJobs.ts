@@ -1,0 +1,125 @@
+import { TRPCError } from "@trpc/server";
+import { z } from "zod";
+import { protectedProcedure, router } from "../_core/trpc";
+import {
+  createRenderJob,
+  getRenderJobById,
+  getRenderJobs,
+  getRenderJobsByProject,
+  updateRenderJob,
+} from "../db";
+import { simulateRenderJobProgress } from "../_core/renderSimulation";
+
+export const renderJobsRouter = router({
+  list: protectedProcedure.query(({ ctx }) => getRenderJobs(ctx.user.id)),
+
+  listByProject: protectedProcedure
+    .input(z.object({ projectId: z.number() }))
+    .query(({ input }) => getRenderJobsByProject(input.projectId)),
+
+  get: protectedProcedure
+    .input(z.object({ id: z.number() }))
+    .query(({ input }) => getRenderJobById(input.id)),
+
+  create: protectedProcedure
+    .input(
+      z.object({
+        projectId: z.number(),
+        scriptId: z.number(),
+        voiceId: z.string().optional(),
+        voiceSpeed: z.number().min(0.5).max(2.0).default(1.0),
+        format: z.enum(["16:9", "9:16", "1:1"]).default("16:9"),
+        quality: z.enum(["draft", "high"]).default("high"),
+        presenterId: z.number().optional(),
+        avatarEngine: z.enum(["animated", "sadtalker", "heygen"]).default("animated"),
+        theme: z.enum(["agency", "tech", "cinematic", "bold", "educational", "neon", "minimal", "auto"]).default("auto"),
+        websiteUrl: z.string().url().optional().or(z.literal("")),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const result = await createRenderJob({
+        ...input,
+        voiceId: input.voiceId || "am_liam",
+        voiceSpeed: input.voiceSpeed ?? 1.0,
+        quality: "high",
+        websiteUrl: input.websiteUrl || undefined,
+        userId: ctx.user.id,
+        status: "queued",
+        currentStage: "queued",
+        stageMessage: "Waiting in queue...",
+        progress: 0,
+        estimatedCompletionSeconds: 180,
+      });
+      
+      const insertId = (result as unknown as { insertId: number }[])[0]?.insertId
+        ?? (result as unknown as { insertId: number }).insertId;
+        
+      if (insertId) {
+        simulateRenderJobProgress(insertId, 0);
+      }
+      return result;
+    }),
+
+  updateProgress: protectedProcedure
+    .input(
+      z.object({
+        id: z.number(),
+        progress: z.number().min(0).max(100),
+        status: z.enum(["queued", "rendering", "complete", "failed"]).optional(),
+        errorMessage: z.string().optional(),
+        outputPath: z.string().optional(),
+        durationSeconds: z.number().optional(),
+        fileSizeMb: z.number().optional(),
+      })
+    )
+    .mutation(({ input }) => {
+      const { id, ...data } = input;
+      const updates: Record<string, unknown> = { ...data };
+      if (data.status === "rendering" && !updates.startedAt) {
+        updates.startedAt = new Date();
+      }
+      if (data.status === "complete" || data.status === "failed") {
+        updates.completedAt = new Date();
+      }
+      return updateRenderJob(id, updates as Parameters<typeof updateRenderJob>[1]);
+    }),
+
+  cancel: protectedProcedure
+    .input(z.object({ id: z.number() }))
+    .mutation(({ input }) =>
+      updateRenderJob(input.id, { status: "failed", errorMessage: "Cancelled by user" })
+    ),
+
+  retry: protectedProcedure
+    .input(z.object({ id: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      const original = await getRenderJobById(input.id);
+      if (!original) throw new TRPCError({ code: "NOT_FOUND", message: "Render job not found" });
+      if (original.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN", message: "Not your job" });
+      if (original.status !== "failed") throw new TRPCError({ code: "BAD_REQUEST", message: "Only failed jobs can be retried" });
+      if (!original.projectId) throw new TRPCError({ code: "BAD_REQUEST", message: "Job has no associated project" });
+      // Clone the failed job as a fresh queued job — resets all execution state
+      const result = await createRenderJob({
+        projectId: original.projectId,
+        scriptId: original.scriptId,
+        userId: ctx.user.id,
+        voiceId: original.voiceId ?? "am_liam",
+        voiceSpeed: original.voiceSpeed ?? 1.0,
+        format: (original.format ?? "16:9") as "16:9" | "9:16" | "1:1",
+        quality: "high",
+        status: "queued",
+        currentStage: "queued",
+        stageMessage: "Waiting in queue...",
+        progress: 0,
+        estimatedCompletionSeconds: 180,
+      });
+      
+      const insertId = (result as unknown as { insertId: number }[])[0]?.insertId
+        ?? (result as unknown as { insertId: number }).insertId;
+        
+      if (insertId) {
+        simulateRenderJobProgress(insertId, 0);
+      }
+      return result;
+    }),
+});

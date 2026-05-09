@@ -1,0 +1,2 @@
+ALTER TABLE `renderJobs` ADD `theme` enum('agency','tech','cinematic','bold','educational','neon','minimal','auto') DEFAULT 'auto';--> statement-breakpoint
+ALTER TABLE `renderJobs` ADD `websiteUrl` varchar(512);

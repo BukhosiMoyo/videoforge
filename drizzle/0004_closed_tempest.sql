@@ -1,0 +1,1 @@
+ALTER TABLE `presenterProfiles` ADD `localImagePath` text;

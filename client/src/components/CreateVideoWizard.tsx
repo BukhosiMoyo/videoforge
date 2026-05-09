@@ -1,0 +1,942 @@
+import { useState, useEffect } from "react";
+import { useLocation } from "wouter";
+import { trpc } from "@/lib/trpc";
+import { toast } from "sonner";
+import { motion, AnimatePresence } from "framer-motion";
+import { cn } from "@/lib/utils";
+import {
+  Dialog,
+  DialogContent,
+} from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Progress } from "@/components/ui/progress";
+import {
+  Sparkles,
+  Loader2,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Lightbulb,
+  FileText,
+  Mic2,
+  UserSquare2,
+  Zap,
+  Clock,
+  Wand2,
+  Monitor,
+  Smartphone,
+  Square,
+  ChevronRight,
+  Film,
+  Map,
+  Cpu,
+  Cloud,
+  AlertCircle,
+  Palette,
+  Play,
+} from "lucide-react";
+
+// ─── Types ───────────────────────────────────────────────────────────────────
+
+interface Props {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  projectId: number;
+}
+
+type IdeaSource = "scratch" | "roadmap";
+
+interface WizardData {
+  ideaSource: IdeaSource;
+  roadmapPageId: number | null;
+  roadmapPageName: string;
+  videoTitle: string;
+  videoIdea: string;
+  duration: number;
+  extraInstructions: string;
+  scriptId: number | null;
+  voiceId: string;
+  voiceName: string;
+  voiceSpeed: number;
+  presenterId: number | null;
+  presenterName: string;
+  avatarEngine: "animated" | "sadtalker" | "heygen";
+  theme: "agency" | "tech" | "cinematic" | "bold" | "educational" | "neon" | "minimal" | "auto";
+  websiteUrl: string;
+  format: "16:9" | "9:16" | "1:1";
+  quality: "draft" | "high";
+}
+
+const INITIAL_DATA: WizardData = {
+  ideaSource: "scratch",
+  roadmapPageId: null,
+  roadmapPageName: "",
+  videoTitle: "",
+  videoIdea: "",
+  duration: 60,
+  extraInstructions: "",
+  scriptId: null,
+  voiceId: "am_liam",
+  voiceName: "Liam",
+  voiceSpeed: 1.0,
+  presenterId: null,
+  presenterName: "",
+  avatarEngine: "animated",
+  theme: "auto",
+  websiteUrl: "",
+  format: "16:9",
+  quality: "high",
+};
+
+const STEPS = [
+  { id: 1, label: "Idea",      icon: Lightbulb,   color: "from-amber-500 to-orange-500" },
+  { id: 2, label: "Script",    icon: FileText,     color: "from-blue-500 to-indigo-600" },
+  { id: 3, label: "Voice",     icon: Mic2,         color: "from-violet-500 to-purple-600" },
+  { id: 4, label: "Presenter", icon: UserSquare2,  color: "from-emerald-500 to-teal-600" },
+  { id: 5, label: "Render",    icon: Zap,          color: "from-rose-500 to-pink-600" },
+];
+
+const LENGTH_PRESETS = [
+  { value: 30,  label: "30s",  sub: "Hook & CTA" },
+  { value: 60,  label: "60s",  sub: "Snappy" },
+  { value: 90,  label: "90s",  sub: "Standard" },
+  { value: 120, label: "2m",   sub: "In-depth" },
+  { value: 180, label: "3m",   sub: "Full pitch" },
+];
+
+const FORMAT_OPTIONS = [
+  { value: "16:9", label: "16:9", desc: "YouTube / Website", icon: Monitor },
+  { value: "9:16", label: "9:16", desc: "Reels / TikTok",    icon: Smartphone },
+  { value: "1:1",  label: "1:1",  desc: "Square / LinkedIn", icon: Square },
+];
+
+const QUALITY_OPTIONS = [
+  { value: "high",  label: "High",  desc: "Production quality, slower" },
+];
+
+const THEME_OPTIONS = [
+  { value: "auto",        label: "Auto",        desc: "AI picks the best theme for your content",  tag: "AI" },
+  { value: "agency",      label: "Agency",      desc: "Professional, polished, B2B",               tag: "PRO" },
+  { value: "tech",        label: "Tech",        desc: "SaaS, AI, developer tools",                 tag: "DEV" },
+  { value: "cinematic",   label: "Cinematic",   desc: "Brand film, emotional storytelling",        tag: "ART" },
+  { value: "bold",        label: "Bold",        desc: "Gen-Z, social media, lifestyle",            tag: "HOT" },
+  { value: "educational", label: "Educational", desc: "Explainers, tutorials, how-to",             tag: "EDU" },
+  { value: "neon",        label: "Neon",        desc: "Cyberpunk, futuristic, Web3",               tag: "FX" },
+  { value: "minimal",     label: "Minimal",     desc: "Luxury, high-end consulting",               tag: "LUX" },
+];
+
+const VOICE_OPTIONS = [
+  { id: "am_onyx",   name: "Onyx",    desc: "Deep, authoritative",   gender: "M" },
+  { id: "am_liam",   name: "Liam",    desc: "Warm, conversational",  gender: "M" },
+  { id: "bm_george", name: "George",  desc: "British, professional", gender: "M" },
+  { id: "bm_daniel", name: "Daniel",  desc: "Clear, neutral",        gender: "M" },
+  { id: "af_sarah",  name: "Sarah",   desc: "Bright, energetic",     gender: "F" },
+  { id: "af_nicole", name: "Nicole",  desc: "Soft, friendly",        gender: "F" },
+  { id: "bf_emma",   name: "Emma",    desc: "British, elegant",      gender: "F" },
+];
+
+const slideVariants = {
+  enter:  (dir: number) => ({ x: dir > 0 ? 40 : -40, opacity: 0 }),
+  center: { x: 0, opacity: 1 },
+  exit:   (dir: number) => ({ x: dir > 0 ? -40 : 40, opacity: 0 }),
+};
+
+// ─── Main Component ──────────────────────────────────────────────────────────
+
+export default function CreateVideoWizard({ open, onOpenChange, projectId }: Props) {
+  const [, setLocation] = useLocation();
+  const [step, setStep] = useState(1);
+  const [direction, setDirection] = useState(1);
+  const [data, setData] = useState<WizardData>(INITIAL_DATA);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const utils = trpc.useUtils();
+
+  const update = (partial: Partial<WizardData>) => setData(prev => ({ ...prev, ...partial }));
+
+  // Reset on open
+  useEffect(() => {
+    if (open) {
+      setStep(1);
+      setDirection(1);
+      setData(INITIAL_DATA);
+      setIsGenerating(false);
+    }
+  }, [open]);
+
+  const goNext = () => { setDirection(1); setStep(s => Math.min(s + 1, STEPS.length)); };
+  const goPrev = () => { setDirection(-1); setStep(s => Math.max(s - 1, 1)); };
+
+  // tRPC mutations
+  const generateFromIdeaMutation = trpc.scripts.generateFromIdea.useMutation({
+    onSuccess: (result) => {
+      update({ scriptId: result.scriptId });
+      setIsGenerating(false);
+      goNext();
+    },
+    onError: (err) => {
+      toast.error(`Script generation failed: ${err.message}`);
+      setIsGenerating(false);
+    },
+  });
+
+  const createRenderJobMutation = trpc.renderJobs.create.useMutation({
+    onSuccess: () => {
+      toast.success("Render job queued! Check the Render Queue for progress.");
+      utils.renderJobs.listByProject.invalidate({ projectId });
+      onOpenChange(false);
+      setLocation(`/projects/${projectId}/render`);
+    },
+    onError: (err) => {
+      toast.error(`Failed to queue render: ${err.message}`);
+    },
+  });
+
+  // Roadmap pages for step 1
+  const { data: roadmapPages } = trpc.roadmap.listByProject.useQuery(
+    { projectId },
+    { enabled: open }
+  );
+
+  // Presenters for step 4
+  const { data: presenters } = trpc.presenter.list.useQuery(
+    undefined,
+    { enabled: open && step >= 4 }
+  );
+
+  // ── Step handlers ─────────────────────────────────────────────────────────
+
+  const handleStep1Next = () => {
+    if (data.ideaSource === "scratch" && !data.videoTitle.trim()) {
+      toast.error("Please enter a video title or idea");
+      return;
+    }
+    if (data.ideaSource === "roadmap" && !data.roadmapPageId) {
+      toast.error("Please select a roadmap page");
+      return;
+    }
+    goNext();
+  };
+
+  const handleGenerateScript = () => {
+    const title = data.videoTitle || data.roadmapPageName;
+    if (!title.trim()) {
+      toast.error("Please enter a video title");
+      return;
+    }
+    setIsGenerating(true);
+    generateFromIdeaMutation.mutate({
+      projectId,
+      videoTitle: title,
+      videoIdea: data.videoIdea || undefined,
+      durationSeconds: data.duration,
+      extraInstructions: data.extraInstructions,
+    });
+  };
+
+  const handleStep3Next = () => {
+    goNext();
+  };
+
+  const handleStep4Next = () => {
+    goNext();
+  };
+
+  const handleQueueRender = () => {
+    if (!data.scriptId) {
+      toast.error("No script found — please go back and generate one");
+      return;
+    }
+    createRenderJobMutation.mutate({
+      projectId,
+      scriptId: data.scriptId,
+      voiceId: data.voiceId || undefined,
+      voiceSpeed: data.voiceSpeed,
+      format: data.format,
+      quality: data.quality,
+      presenterId: data.presenterId ?? undefined,
+      avatarEngine: data.avatarEngine,
+      theme: data.theme,
+      websiteUrl: data.websiteUrl || undefined,
+    });
+  };
+
+  // ── Render ─────────────────────────────────────────────────────────────────
+  const progressPct = ((step - 1) / (STEPS.length - 1)) * 100;
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => !isGenerating && onOpenChange(v)}>
+      <DialogContent className="w-[95vw] max-w-3xl gap-0 p-0 overflow-hidden max-h-[90vh] flex flex-col">
+        {/* ── Header ── */}
+        <div className="bg-gradient-to-br from-blue-600/15 via-indigo-600/10 to-violet-600/15 border-b border-white/5 p-5 shrink-0">
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
+              <Film className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold">Create Video</h2>
+              <p className="text-xs text-muted-foreground">AI-powered video production</p>
+            </div>
+          </div>
+          {/* Step indicators */}
+          <div className="flex items-center gap-1.5">
+            {STEPS.map((s, i) => {
+              const Icon = s.icon;
+              const isActive = s.id === step;
+              const isDone = s.id < step;
+              return (
+                <div key={s.id} className="flex items-center gap-1.5 flex-1">
+                  <div className={cn(
+                    "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-all",
+                    isActive ? `bg-gradient-to-r ${s.color} text-white shadow-md` : isDone ? "bg-white/10 text-white/70" : "text-muted-foreground"
+                  )}>
+                    {isDone ? <Check className="w-3 h-3" /> : <Icon className="w-3 h-3" />}
+                    <span className="text-[11px] font-semibold">{s.label}</span>
+                  </div>
+                  {i < STEPS.length - 1 && (
+                    <ChevronRight className="w-3 h-3 text-muted-foreground/40 shrink-0" />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <Progress value={progressPct} className="h-0.5 mt-3 bg-white/10" />
+        </div>
+
+        {/* ── Step Content ── */}
+        <div className="flex-1 overflow-y-auto p-5">
+          <AnimatePresence mode="wait" custom={direction}>
+            <motion.div
+              key={step}
+              custom={direction}
+              variants={slideVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              transition={{ duration: 0.2, ease: "easeInOut" }}
+            >
+              {step === 1 && <Step1Idea data={data} update={update} roadmapPages={roadmapPages} />}
+              {step === 2 && <Step2Script data={data} update={update} isGenerating={isGenerating} onGenerate={handleGenerateScript} />}
+              {step === 3 && <Step3Voice data={data} update={update} />}
+              {step === 4 && <Step4Presenter data={data} update={update} presenters={presenters} />}
+              {step === 5 && <Step5Render data={data} update={update} />}
+            </motion.div>
+          </AnimatePresence>
+        </div>
+
+        {/* ── Footer ── */}
+        <div className="border-t border-white/5 p-4 flex items-center justify-between shrink-0 bg-background/50">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={goPrev}
+            disabled={step === 1 || isGenerating}
+            className="gap-1.5"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Back
+          </Button>
+
+          <div className="flex items-center gap-2">
+            {step < STEPS.length && (
+              <Button
+                size="sm"
+                onClick={
+                  step === 1 ? handleStep1Next :
+                  step === 2 ? (data.scriptId ? goNext : handleGenerateScript) :
+                  step === 3 ? handleStep3Next :
+                  step === 4 ? handleStep4Next :
+                  goNext
+                }
+                disabled={isGenerating || createRenderJobMutation.isPending}
+                className="gap-1.5 bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white border-0"
+              >
+                {isGenerating ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Generating...
+                  </>
+                ) : step === 2 && !data.scriptId ? (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    Generate Script
+                  </>
+                ) : (
+                  <>
+                    Next
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </Button>
+            )}
+
+            {step === STEPS.length && (
+              <Button
+                size="sm"
+                onClick={handleQueueRender}
+                disabled={createRenderJobMutation.isPending || !data.scriptId}
+                className="gap-1.5 bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white border-0"
+              >
+                {createRenderJobMutation.isPending ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Queuing...
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-4 h-4" />
+                    Queue Render
+                  </>
+                )}
+              </Button>
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ─── Step 1: Idea ─────────────────────────────────────────────────────────────
+
+function Step1Idea({ data, update, roadmapPages }: {
+  data: WizardData;
+  update: (p: Partial<WizardData>) => void;
+  roadmapPages?: Array<{ id: number; pageName: string; pageUrl?: string | null }>;
+}) {
+  return (
+    <div className="space-y-5">
+      <div>
+        <h3 className="font-bold text-lg">What's this video about?</h3>
+        <p className="text-sm text-muted-foreground mt-1">Start from a fresh idea or pick a page from your roadmap.</p>
+      </div>
+
+      {/* Source selector */}
+      <div className="grid grid-cols-2 gap-2">
+        {[
+          { value: "scratch" as const, label: "Fresh Idea", desc: "Write from scratch", icon: Lightbulb },
+          { value: "roadmap" as const, label: "From Roadmap", desc: "Use a roadmap page", icon: Map },
+        ].map(opt => {
+          const Icon = opt.icon;
+          const active = data.ideaSource === opt.value;
+          return (
+            <button
+              key={opt.value}
+              onClick={() => update({ ideaSource: opt.value })}
+              className={cn(
+                "p-3.5 rounded-xl border flex items-center gap-3 transition-all text-left",
+                active ? "border-amber-500/60 bg-amber-500/10 shadow-md shadow-amber-500/10" : "border-border/50 hover:border-amber-500/30"
+              )}
+            >
+              <Icon className={cn("w-5 h-5 shrink-0", active ? "text-amber-400" : "text-muted-foreground")} />
+              <div>
+                <p className={cn("font-semibold text-sm", active ? "text-amber-300" : "text-foreground")}>{opt.label}</p>
+                <p className="text-xs text-muted-foreground">{opt.desc}</p>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {data.ideaSource === "scratch" ? (
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Video Title</Label>
+            <Input
+              value={data.videoTitle}
+              onChange={e => update({ videoTitle: e.target.value })}
+              placeholder="e.g. Why Our Product Saves You 10 Hours a Week"
+              className="bg-muted/20 border-border/50"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Key Idea / Brief (optional)</Label>
+            <Textarea
+              value={data.videoIdea}
+              onChange={e => update({ videoIdea: e.target.value })}
+              placeholder="Describe what the video should cover, key points, target audience..."
+              rows={3}
+              className="bg-muted/20 border-border/50 resize-none"
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Select Roadmap Page</Label>
+          {!roadmapPages || roadmapPages.length === 0 ? (
+            <div className="p-4 rounded-xl border border-border/50 bg-muted/10 text-center">
+              <p className="text-sm text-muted-foreground">No roadmap pages found. Add pages in the Roadmap section first.</p>
+            </div>
+          ) : (
+            <div className="space-y-1.5 max-h-48 overflow-y-auto">
+              {roadmapPages.map(page => (
+                <button
+                  key={page.id}
+                  onClick={() => update({ roadmapPageId: page.id, roadmapPageName: page.pageName, videoTitle: page.pageName })}
+                  className={cn(
+                    "w-full p-3 rounded-lg border flex items-center justify-between transition-all text-left",
+                    data.roadmapPageId === page.id ? "border-amber-500/60 bg-amber-500/10" : "border-border/50 hover:border-amber-500/30"
+                  )}
+                >
+                  <span className="text-sm font-medium">{page.pageName}</span>
+                  {data.roadmapPageId === page.id && <Check className="w-4 h-4 text-amber-400" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Duration */}
+      <div className="space-y-2.5">
+        <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Target Duration</Label>
+        <div className="flex gap-2">
+          {LENGTH_PRESETS.map(p => (
+            <button
+              key={p.value}
+              onClick={() => update({ duration: p.value })}
+              className={cn(
+                "flex-1 py-2.5 px-2 rounded-xl border flex flex-col items-center gap-0.5 transition-all",
+                data.duration === p.value ? "border-amber-500/60 bg-amber-500/10" : "border-border/50 hover:border-amber-500/30"
+              )}
+            >
+              <span className={cn("font-bold text-sm", data.duration === p.value ? "text-amber-300" : "text-foreground")}>{p.label}</span>
+              <span className="text-[10px] text-muted-foreground">{p.sub}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Extra instructions */}
+      <div className="space-y-2">
+        <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Extra Instructions (optional)</Label>
+        <Textarea
+          value={data.extraInstructions}
+          onChange={e => update({ extraInstructions: e.target.value })}
+          placeholder="Any specific tone, style, or content requirements..."
+          rows={2}
+          className="bg-muted/20 border-border/50 resize-none"
+        />
+      </div>
+    </div>
+  );
+}
+
+// ─── Step 2: Script ───────────────────────────────────────────────────────────
+
+function Step2Script({ data, update, isGenerating, onGenerate }: {
+  data: WizardData;
+  update: (p: Partial<WizardData>) => void;
+  isGenerating: boolean;
+  onGenerate: () => void;
+}) {
+  return (
+    <div className="space-y-5">
+      <div>
+        <h3 className="font-bold text-lg">Generate Script</h3>
+        <p className="text-sm text-muted-foreground mt-1">GPT-4.1 will write a professional video script with scenes, narration, and visual notes.</p>
+      </div>
+
+      {/* Summary card */}
+      <div className="p-4 rounded-xl border border-border/50 bg-muted/20">
+        <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Video Brief</p>
+        <p className="font-semibold text-sm">{data.videoTitle || data.roadmapPageName || "Untitled"}</p>
+        {data.videoIdea && <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{data.videoIdea}</p>}
+        <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
+          <span className="flex items-center gap-1"><Clock className="w-3 h-3" />{data.duration}s target</span>
+        </div>
+      </div>
+
+      {data.scriptId ? (
+        <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-full bg-emerald-500/20 flex items-center justify-center">
+              <Check className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div>
+              <p className="font-semibold text-sm text-emerald-300">Script Generated!</p>
+              <p className="text-xs text-muted-foreground">Script #{data.scriptId} is ready. Click Next to continue.</p>
+            </div>
+          </div>
+        </div>
+      ) : isGenerating ? (
+        <div className="p-6 rounded-xl border border-blue-500/30 bg-blue-500/10 flex flex-col items-center gap-3">
+          <div className="w-12 h-12 rounded-full bg-blue-500/20 flex items-center justify-center">
+            <Loader2 className="w-6 h-6 text-blue-400 animate-spin" />
+          </div>
+          <div className="text-center">
+            <p className="font-semibold text-sm text-blue-300">Generating Script...</p>
+            <p className="text-xs text-muted-foreground mt-1">GPT-4.1 is writing your video script. This takes about 15-30 seconds.</p>
+          </div>
+        </div>
+      ) : (
+        <div className="p-5 rounded-xl border border-border/50 bg-muted/10 flex flex-col items-center gap-4 text-center">
+          <div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
+            <Wand2 className="w-6 h-6 text-white" />
+          </div>
+          <div>
+            <p className="font-semibold text-sm">Ready to generate</p>
+            <p className="text-xs text-muted-foreground mt-1">GPT-4.1 will create a full script with scenes, narration, and visual direction notes.</p>
+          </div>
+          <Button
+            onClick={onGenerate}
+            className="gap-2 bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white border-0"
+          >
+            <Sparkles className="w-4 h-4" />
+            Generate with GPT-4.1
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Step 3: Voice ────────────────────────────────────────────────────────────
+
+function Step3Voice({ data, update }: {
+  data: WizardData;
+  update: (p: Partial<WizardData>) => void;
+}) {
+  const previewMutation = trpc.voices.preview.useMutation({
+    onSuccess: ({ url }) => {
+      const audio = new Audio(`${window.location.origin}${url}`);
+      audio.play().catch(() => toast.error("Could not play voice preview"));
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  const playPreview = (voiceId: string) => {
+    previewMutation.mutate({ voiceId, speed: data.voiceSpeed });
+  };
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h3 className="font-bold text-lg">Choose Voice</h3>
+        <p className="text-sm text-muted-foreground mt-1">Select the AI voice for your video narration.</p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        {VOICE_OPTIONS.map(voice => {
+          const active = data.voiceId === voice.id;
+          return (
+            <button
+              key={voice.id}
+              onClick={() => update({ voiceId: voice.id, voiceName: voice.name })}
+              className={cn(
+                "p-3.5 rounded-xl border flex items-center gap-3 transition-all text-left",
+                active ? "border-violet-500/60 bg-violet-500/10 shadow-md shadow-violet-500/10" : "border-border/50 hover:border-violet-500/30"
+              )}
+            >
+              <div className={cn(
+                "w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0",
+                active ? "bg-violet-500/30 text-violet-300" : "bg-muted/40 text-muted-foreground"
+              )}>
+                {voice.gender}
+              </div>
+              <div className="min-w-0">
+                <p className={cn("font-semibold text-sm", active ? "text-violet-300" : "text-foreground")}>{voice.name}</p>
+                <p className="text-xs text-muted-foreground">{voice.desc}</p>
+              </div>
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  playPreview(voice.id);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    playPreview(voice.id);
+                  }
+                }}
+                className="ml-auto h-8 w-8 rounded-lg border border-border/50 bg-muted/20 hover:bg-violet-500/10 hover:border-violet-500/40 flex items-center justify-center shrink-0"
+                aria-label={`Play ${voice.name} preview`}
+              >
+                <Play className="w-3.5 h-3.5" />
+              </span>
+              {active && <Check className="w-4 h-4 text-violet-400" />}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Speed */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Speed</Label>
+          <span className="text-xs font-mono text-violet-400">{data.voiceSpeed.toFixed(1)}x</span>
+        </div>
+        <input
+          type="range"
+          min="0.8"
+          max="1.5"
+          step="0.1"
+          value={data.voiceSpeed}
+          onChange={e => update({ voiceSpeed: parseFloat(e.target.value) })}
+          className="w-full accent-violet-500"
+        />
+        <div className="flex justify-between text-[10px] text-muted-foreground">
+          <span>0.8x Slow</span>
+          <span>1.0x Normal</span>
+          <span>1.5x Fast</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Step 4: Presenter ────────────────────────────────────────────────────────
+
+function Step4Presenter({ data, update, presenters }: {
+  data: WizardData;
+  update: (p: Partial<WizardData>) => void;
+  presenters?: Array<{ id: number; name: string; localImagePath?: string | null }>;
+}) {
+  const ENGINE_OPTIONS = [
+    {
+      value: "animated" as const,
+      label: "Animated Slides",
+      desc: "AI-generated cinematic HTML slides with animations",
+      icon: Sparkles,
+      badge: "Recommended",
+      locked: false,
+    },
+    {
+      value: "sadtalker" as const,
+      label: "SadTalker",
+      desc: "Lip-synced talking head from a photo (local AI)",
+      icon: Cpu,
+      badge: "Local AI",
+      locked: false,
+    },
+    {
+      value: "heygen" as const,
+      label: "HeyGen",
+      desc: "Professional AI avatar (requires API key)",
+      icon: Cloud,
+      badge: "API Key Required",
+      locked: true,
+    },
+  ];
+
+  const needsPresenter = data.avatarEngine === "sadtalker" || data.avatarEngine === "heygen";
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h3 className="font-bold text-lg">Presenter Mode</h3>
+        <p className="text-sm text-muted-foreground mt-1">Choose how your video will be presented.</p>
+      </div>
+
+      {/* Engine selector */}
+      <div className="space-y-2">
+        {ENGINE_OPTIONS.map(opt => {
+          const Icon = opt.icon;
+          const active = data.avatarEngine === opt.value;
+          return (
+            <button
+              key={opt.value}
+              onClick={() => {
+                if (opt.locked) {
+                  toast.error("HeyGen requires an API key. Add HEYGEN_API_KEY to your .env file.");
+                  return;
+                }
+                update({ avatarEngine: opt.value, ...(opt.value === "animated" ? { presenterId: null, presenterName: "" } : {}) });
+              }}
+              className={cn(
+                "w-full p-3.5 rounded-xl border flex items-center gap-3 transition-all text-left",
+                opt.locked ? "opacity-50 cursor-not-allowed border-border/30" :
+                active ? "border-emerald-500/60 bg-emerald-500/10 shadow-md shadow-emerald-500/10" : "border-border/50 hover:border-emerald-500/30"
+              )}
+            >
+              <div className={cn(
+                "w-9 h-9 rounded-xl flex items-center justify-center shrink-0",
+                active ? "bg-emerald-500/20" : "bg-muted/30"
+              )}>
+                <Icon className={cn("w-5 h-5", active ? "text-emerald-400" : "text-muted-foreground")} />
+              </div>
+              <div className="flex-1">
+                <div className="flex items-center gap-2">
+                  <p className={cn("font-semibold text-sm", active ? "text-emerald-300" : "text-foreground")}>{opt.label}</p>
+                  <span className={cn(
+                    "text-[10px] px-1.5 py-0.5 rounded-full font-medium",
+                    opt.locked ? "bg-orange-500/20 text-orange-400" :
+                    opt.value === "animated" ? "bg-blue-500/20 text-blue-400" : "bg-muted/40 text-muted-foreground"
+                  )}>{opt.badge}</span>
+                </div>
+                <p className="text-xs text-muted-foreground mt-0.5">{opt.desc}</p>
+              </div>
+              {active && !opt.locked && <Check className="w-4 h-4 text-emerald-400 shrink-0" />}
+              {opt.locked && <AlertCircle className="w-4 h-4 text-orange-400 shrink-0" />}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Presenter picker (for SadTalker/HeyGen) */}
+      {needsPresenter && (
+        <div className="space-y-2">
+          <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Select Presenter</Label>
+          {!presenters || presenters.length === 0 ? (
+            <div className="p-4 rounded-xl border border-border/50 bg-muted/10 text-center">
+              <p className="text-sm text-muted-foreground">No presenters found. Add one in the Presenters section first.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              {presenters.map(p => (
+                <button
+                  key={p.id}
+                  onClick={() => update({ presenterId: p.id, presenterName: p.name })}
+                  className={cn(
+                    "p-3 rounded-xl border flex items-center gap-2.5 transition-all text-left",
+                    data.presenterId === p.id ? "border-emerald-500/60 bg-emerald-500/10" : "border-border/50 hover:border-emerald-500/30"
+                  )}
+                >
+                  <div className="w-8 h-8 rounded-full bg-muted/40 flex items-center justify-center text-xs font-bold shrink-0">
+                    {p.name[0]}
+                  </div>
+                  <span className="text-sm font-medium truncate">{p.name}</span>
+                  {data.presenterId === p.id && <Check className="w-4 h-4 text-emerald-400 ml-auto shrink-0" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Step 5: Render ───────────────────────────────────────────────────────────
+
+function Step5Render({ data, update }: {
+  data: WizardData;
+  update: (p: Partial<WizardData>) => void;
+}) {
+  return (
+    <div className="space-y-5">
+      <div>
+        <h3 className="font-bold text-lg">Ready to render</h3>
+        <p className="text-sm text-muted-foreground mt-1">Choose your visual theme and output format, then queue the render.</p>
+      </div>
+
+      {/* Summary */}
+      <div className="p-4 rounded-xl border border-border/50 bg-muted/20 space-y-2.5">
+        <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Summary</p>
+        <div className="grid grid-cols-2 gap-2 text-sm">
+          <div>
+            <span className="text-muted-foreground text-xs">Video</span>
+            <p className="font-medium truncate">{data.videoTitle || data.roadmapPageName || "Untitled"}</p>
+          </div>
+          <div>
+            <span className="text-muted-foreground text-xs">Voice</span>
+            <p className="font-medium">{data.voiceName} ({data.voiceSpeed.toFixed(1)}x)</p>
+          </div>
+          <div>
+            <span className="text-muted-foreground text-xs">Script</span>
+            <p className="font-medium">{data.scriptId ? `Script #${data.scriptId}` : "None"}</p>
+          </div>
+          <div>
+            <span className="text-muted-foreground text-xs">Presenter</span>
+            <p className="font-medium">{data.presenterName || "Animated slides"}</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Theme selector */}
+      <div className="space-y-2.5">
+        <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold flex items-center gap-1.5">
+          <Palette className="w-3 h-3" />
+          Visual Theme
+        </Label>
+        <div className="grid grid-cols-4 gap-1.5">
+          {THEME_OPTIONS.map(opt => {
+            const active = data.theme === opt.value;
+            return (
+              <button
+                key={opt.value}
+                onClick={() => update({ theme: opt.value as WizardData["theme"] })}
+                className={cn(
+                  "p-2.5 rounded-xl border flex flex-col items-center gap-1 transition-all text-center",
+                  active ? "border-violet-500/60 bg-violet-500/10 shadow-md shadow-violet-500/10" : "border-border/50 hover:border-violet-500/30"
+                )}
+              >
+                <span className={cn(
+                  "text-[9px] font-bold px-1.5 py-0.5 rounded-full",
+                  active ? "bg-violet-500/30 text-violet-300" : "bg-muted/40 text-muted-foreground"
+                )}>{opt.tag}</span>
+                <span className={cn("font-semibold text-xs", active ? "text-violet-300" : "text-foreground")}>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-xs text-muted-foreground">{THEME_OPTIONS.find(t => t.value === data.theme)?.desc}</p>
+      </div>
+
+      {/* Website URL for color extraction */}
+      <div className="space-y-2">
+        <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Website URL (optional)</Label>
+        <input
+          type="url"
+          value={data.websiteUrl}
+          onChange={e => update({ websiteUrl: e.target.value })}
+          placeholder="https://yourwebsite.com — extract brand colors automatically"
+          className="w-full px-3 py-2 rounded-lg border border-border/50 bg-muted/20 text-sm placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-violet-500/50"
+        />
+      </div>
+
+      {/* Format */}
+      <div className="space-y-2.5">
+        <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Output Format</Label>
+        <div className="grid grid-cols-3 gap-2">
+          {FORMAT_OPTIONS.map(opt => {
+            const Icon = opt.icon;
+            const active = data.format === opt.value;
+            return (
+              <button
+                key={opt.value}
+                onClick={() => update({ format: opt.value as "16:9" | "9:16" | "1:1" })}
+                className={cn(
+                  "p-3 rounded-xl border flex flex-col items-center gap-1.5 transition-all",
+                  active ? "border-rose-500/60 bg-rose-500/10 shadow-md shadow-rose-500/10" : "border-border/50 hover:border-rose-500/30"
+                )}
+              >
+                <Icon className={cn("w-5 h-5", active ? "text-rose-400" : "text-muted-foreground")} />
+                <span className={cn("font-bold text-sm", active ? "text-rose-300" : "text-foreground")}>{opt.label}</span>
+                <span className="text-[10px] text-muted-foreground text-center">{opt.desc}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Quality */}
+      <div className="space-y-2.5">
+        <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Render Quality</Label>
+        <div className="grid grid-cols-1 gap-2">
+          {QUALITY_OPTIONS.map(opt => {
+            const active = data.quality === opt.value;
+            return (
+              <button
+                key={opt.value}
+                onClick={() => update({ quality: opt.value as "draft" | "high" })}
+                className={cn(
+                  "p-3.5 rounded-xl border text-left transition-all",
+                  active ? "border-rose-500/60 bg-rose-500/10" : "border-border/50 hover:border-rose-500/30"
+                )}
+              >
+                <p className={cn("font-semibold text-sm", active ? "text-rose-300" : "text-foreground")}>{opt.label}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{opt.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

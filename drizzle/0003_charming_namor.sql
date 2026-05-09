@@ -1,0 +1,2 @@
+ALTER TABLE `renderJobs` ADD `currentStage` enum('queued','analyzing','synthesizing_voice','rendering_scenes','encoding','finalizing','complete') DEFAULT 'queued';--> statement-breakpoint
+ALTER TABLE `renderJobs` ADD `stageMessage` varchar(255);

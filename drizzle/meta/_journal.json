@@ -1,0 +1,55 @@
+{
+  "version": "7",
+  "dialect": "mysql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "5",
+      "when": 1778085959181,
+      "tag": "0000_rich_iron_monger",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "5",
+      "when": 1778086900887,
+      "tag": "0001_foamy_exodus",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1778089719397,
+      "tag": "0002_dusty_newton_destine",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "5",
+      "when": 1778096184260,
+      "tag": "0003_charming_namor",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1778115522648,
+      "tag": "0004_closed_tempest",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1778117790349,
+      "tag": "0005_careful_hiroim",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "5",
+      "when": 1778123022804,
+      "tag": "0006_naive_peter_parker",
+      "breakpoints": true
+    }
+  ]
+}

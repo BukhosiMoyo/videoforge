@@ -1,0 +1,473 @@
+/**
+ * Render Pipeline Controller
+ * 
+ * Manages render jobs: triggers real video rendering (animated HTML or presenter mode),
+ * updates progress in the database, and creates video library entries on completion.
+ */
+
+import { inArray, eq } from "drizzle-orm";
+import { renderJobs, videos } from "../../drizzle/schema";
+import {
+  updateRenderJob,
+  createVideo,
+  getRenderJobById,
+  getScriptById,
+  getScenesByScript,
+  getRoadmapPagesByProject,
+  updateRoadmapPage,
+  getDb,
+} from "../db";
+import { renderAnimatedVideo, renderPresenterVideo, type RenderOptions, type Scene } from "./videoRenderer";
+import type { VideoTheme } from "./sceneHtmlGenerator";
+import { generateVisualStrategy, writeVisualStrategyMetadata, type VisualStrategy } from "./visualStrategy.js";
+import {
+  createEmptySceneMemory,
+  updateSceneMemoryFromPlannedScene,
+  writeSceneMemoryMetadata,
+  type SceneMemory,
+} from "./sceneMemory.js";
+import { generateDirectedScenes, writeDirectedScenesMetadata } from "./directedScenes.js";
+import { generateBeatPlans, writeBeatPlansMetadata, type BeatPlan } from "./beatPlans.js";
+import { generateBeatCopyPlans, writeBeatCopyMetadata, type BeatCopyPlan } from "./beatCopy.js";
+import { generateMediaNeeds, writeMediaNeedsMetadata } from "./mediaNeeds.js";
+import {
+  createEmptyMediaSelectionMemory,
+  createMediaSelectionPlanFromNeeds,
+  previewSelectMediaForPlan,
+  type SelectedMediaAsset,
+  writeMediaSelectionPlanMetadata,
+} from "./mediaSelectionPlan.js";
+
+// Track active renders to avoid duplicate processing
+const activeRenders = new Set<number>();
+
+/**
+ * Start the real render pipeline for a job.
+ * This replaces the old simulation with actual video generation.
+ */
+export async function simulateRenderJobProgress(jobId: number, startProgress: number = 0): Promise<void> {
+  if (activeRenders.has(jobId)) return;
+  activeRenders.add(jobId);
+
+  try {
+    const job = await getRenderJobById(jobId);
+    if (!job) {
+      console.error(`[render] Job ${jobId} not found`);
+      activeRenders.delete(jobId);
+      return;
+    }
+
+    // Mark as rendering
+    await updateRenderJob(jobId, {
+      status: "rendering",
+      progress: 5,
+      currentStage: "analyzing",
+      stageMessage: "Preparing render pipeline...",
+      startedAt: job.startedAt || new Date(),
+    });
+
+    // Get script and scenes
+    const script = await getScriptById(job.scriptId);
+    if (!script) {
+      await updateRenderJob(jobId, {
+        status: "failed",
+        errorMessage: "Script not found",
+        currentStage: "queued",
+        stageMessage: "Failed: script not found",
+      });
+      activeRenders.delete(jobId);
+      return;
+    }
+
+    const rawScenes = await getScenesByScript(job.scriptId);
+    if (!rawScenes || rawScenes.length === 0) {
+      await updateRenderJob(jobId, {
+        status: "failed",
+        errorMessage: "No scenes found in script",
+        currentStage: "queued",
+        stageMessage: "Failed: no scenes in script",
+      });
+      activeRenders.delete(jobId);
+      return;
+    }
+
+    const scenes: Scene[] = rawScenes.map(s => ({
+      id: s.id,
+      title: s.title || "Untitled Scene",
+      narration: s.narration,
+      visualNotes: s.visualNotes,
+      position: s.position,
+      durationSeconds: s.durationEstimate,
+    }));
+
+    // Get project info for branding
+    let projectName: string | undefined;
+    let brandPrimary: string | undefined;
+    let brandSecondary: string | undefined;
+    let presenterImagePath: string | null = null;
+    let videoTitle: string | undefined;
+    let theme: VideoTheme = "auto";
+    let websiteUrl: string | undefined;
+    let projectTone: string | null | undefined;
+    let targetAudience: string | null | undefined;
+    let conversionGoal: string | null | undefined;
+    let visualStrategy: VisualStrategy | null = null;
+    let sceneMemory: SceneMemory = createEmptySceneMemory();
+    let selectedMediaAssetsForRender: SelectedMediaAsset[] = [];
+    let beatPlansForRender: BeatPlan[] = [];
+    let beatCopyPlansForRender: BeatCopyPlan[] = [];
+
+    try {
+      const { getProjectById } = await import("../db");
+      const project = await getProjectById(job.projectId);
+      if (project) {
+        projectName = project.name;
+        brandPrimary = project.brandPrimary ?? undefined;
+        brandSecondary = project.brandSecondary ?? undefined;
+        websiteUrl = (project as any).websiteUrl ?? undefined;
+        projectTone = project.tone;
+        targetAudience = project.targetAudience;
+        conversionGoal = project.conversionGoal;
+      }
+    } catch (_) { /* best effort */ }
+
+    // Resolve theme and videoTitle
+    videoTitle = script.title || `Video #${job.id}`;
+    theme = ((job as any).theme as VideoTheme) || "auto";
+    if ((job as any).websiteUrl) websiteUrl = (job as any).websiteUrl;
+
+    try {
+      const sceneMemoryPath = await writeSceneMemoryMetadata(job.id, sceneMemory);
+      console.log(`[sceneMemory] Job ${job.id} initialized: ${JSON.stringify(sceneMemory)}`);
+      console.log(`[sceneMemory] Job ${job.id} metadata written to ${sceneMemoryPath}`);
+    } catch (err) {
+      console.warn(`[sceneMemory] Job ${job.id} metadata skipped:`, err);
+    }
+
+    try {
+      visualStrategy = await generateVisualStrategy({
+        projectName,
+        videoTitle,
+        websiteUrl,
+        brandPrimary,
+        brandSecondary,
+        tone: projectTone,
+        targetAudience,
+        conversionGoal,
+        scenes,
+      });
+      const visualStrategyPath = await writeVisualStrategyMetadata(job.id, visualStrategy);
+      console.log(`[visualStrategy] Job ${job.id} strategy: ${JSON.stringify(visualStrategy)}`);
+      console.log(`[visualStrategy] Job ${job.id} metadata written to ${visualStrategyPath}`);
+    } catch (err) {
+      console.warn(`[visualStrategy] Job ${job.id} strategy metadata skipped:`, err);
+    }
+
+    if (visualStrategy) {
+      try {
+        const directedScenes = await generateDirectedScenes({
+          videoTitle,
+          scenes,
+          visualStrategy,
+          sceneMemory,
+          brand: {
+            projectName,
+            brandPrimary,
+            brandSecondary,
+            websiteUrl,
+            tone: projectTone ?? undefined,
+            targetAudience: targetAudience ?? undefined,
+            conversionGoal: conversionGoal ?? undefined,
+          },
+        });
+        const directedScenesPath = await writeDirectedScenesMetadata(job.id, directedScenes);
+        for (const directedScene of directedScenes) {
+          sceneMemory = updateSceneMemoryFromPlannedScene(
+            sceneMemory,
+            {
+              sceneId: directedScene.sceneId,
+              position: directedScene.position,
+              layout: directedScene.layoutIntent,
+              media: directedScene.mediaStrategy,
+              motion: directedScene.motionStyle,
+              dominantColors: [brandPrimary, brandSecondary].filter((color): color is string => Boolean(color)),
+              summary: directedScene.memoryUpdate.summary,
+            },
+            {
+              layoutIntent: directedScene.memoryUpdate.layoutIntent,
+              mediaQuery: directedScene.memoryUpdate.mediaQuery,
+              motionStyle: directedScene.memoryUpdate.motionStyle,
+              visualPattern: directedScene.memoryUpdate.visualPattern,
+            }
+          );
+        }
+        const updatedSceneMemoryPath = await writeSceneMemoryMetadata(job.id, sceneMemory);
+        console.log(`[directedScenes] Job ${job.id} metadata written to ${directedScenesPath}`);
+        console.log(`[sceneMemory] Job ${job.id} updated metadata written to ${updatedSceneMemoryPath}`);
+
+        try {
+          const beatPlans = await generateBeatPlans({
+            videoTitle,
+            visualStrategy,
+            sceneMemory,
+            directedScenes,
+            brand: {
+              projectName,
+              brandPrimary,
+              brandSecondary,
+              websiteUrl,
+              tone: projectTone ?? undefined,
+              targetAudience: targetAudience ?? undefined,
+              conversionGoal: conversionGoal ?? undefined,
+            },
+          });
+          const beatPlansPath = await writeBeatPlansMetadata(job.id, beatPlans);
+          beatPlansForRender = beatPlans;
+          console.log(`[beatPlans] Job ${job.id} metadata written to ${beatPlansPath}`);
+
+          try {
+            const beatCopyPlans = await generateBeatCopyPlans({
+              videoTitle,
+              visualStrategy,
+              beatPlans,
+              brand: {
+                projectName,
+                brandPrimary,
+                brandSecondary,
+                websiteUrl,
+                tone: projectTone ?? undefined,
+                targetAudience: targetAudience ?? undefined,
+                conversionGoal: conversionGoal ?? undefined,
+              },
+            });
+            beatCopyPlansForRender = beatCopyPlans;
+            const beatCopyPath = await writeBeatCopyMetadata(job.id, beatCopyPlans);
+            console.log(`[beatCopy] Job ${job.id} metadata written to ${beatCopyPath}`);
+          } catch (err) {
+            console.warn(`[beatCopy] Job ${job.id} metadata skipped:`, err);
+          }
+
+          try {
+            const mediaNeedsPlan = await generateMediaNeeds({
+              videoTitle,
+              visualStrategy,
+              sceneMemory,
+              directedScenes,
+              beatPlans,
+              brand: {
+                projectName,
+                brandPrimary,
+                brandSecondary,
+                websiteUrl,
+                tone: projectTone ?? undefined,
+                targetAudience: targetAudience ?? undefined,
+                conversionGoal: conversionGoal ?? undefined,
+              },
+            });
+            const mediaNeedsPath = await writeMediaNeedsMetadata(job.id, mediaNeedsPlan);
+            console.log(`[mediaNeeds] Job ${job.id} metadata written to ${mediaNeedsPath}`);
+
+            try {
+              const mediaSelectionPlan = createMediaSelectionPlanFromNeeds(
+                mediaNeedsPlan,
+                createEmptyMediaSelectionMemory()
+              );
+              const previewMediaSelectionPlan = await previewSelectMediaForPlan(mediaSelectionPlan, {
+                format: (job.format || "16:9") as "16:9" | "9:16" | "1:1",
+                maxNeedsPerScene: 2,
+              });
+              selectedMediaAssetsForRender = previewMediaSelectionPlan.selectedAssets;
+              const mediaSelectionPath = await writeMediaSelectionPlanMetadata(job.id, previewMediaSelectionPlan);
+              console.log(`[mediaSelectionPlan] Job ${job.id} metadata written to ${mediaSelectionPath}`);
+            } catch (err) {
+              console.warn(`[mediaSelectionPlan] Job ${job.id} metadata skipped:`, err);
+            }
+          } catch (err) {
+            console.warn(`[mediaNeeds] Job ${job.id} metadata skipped:`, err);
+          }
+        } catch (err) {
+          console.warn(`[beatPlans] Job ${job.id} metadata skipped:`, err);
+        }
+      } catch (err) {
+        console.warn(`[directedScenes] Job ${job.id} metadata skipped:`, err);
+      }
+    }
+
+    // Get presenter image if applicable
+    if (job.presenterId) {
+      try {
+        const { getPresenterProfileById } = await import("../db");
+        const presenter = await getPresenterProfileById(job.presenterId);
+        if (presenter?.localImagePath) presenterImagePath = presenter.localImagePath;
+      } catch (_) { /* best effort */ }
+    }
+
+    // Build render options
+    const renderOptions: RenderOptions = {
+      jobId: job.id,
+      projectId: job.projectId,
+      scriptId: job.scriptId,
+      scenes,
+      voiceId: job.voiceId || "am_liam",
+      voiceSpeed: job.voiceSpeed || 1.0,
+      format: (job.format || "16:9") as "16:9" | "9:16" | "1:1",
+      quality: "high",
+      presenterImagePath,
+      projectName,
+      videoTitle,
+      brandPrimary,
+      brandSecondary,
+      theme,
+      websiteUrl,
+      selectedMediaAssets: selectedMediaAssetsForRender,
+      beatPlans: beatPlansForRender,
+      beatCopyPlans: beatCopyPlansForRender,
+      onProgress: async (progress: number, stage: string, message: string) => {
+        const stageMap: Record<string, string> = {
+          synthesizing_voice: "synthesizing_voice",
+          rendering_scenes: "rendering_scenes",
+          encoding: "encoding",
+          finalizing: "finalizing",
+          complete: "complete",
+        };
+        const isRendererComplete = stage === "complete" || progress >= 100;
+        const currentStage = isRendererComplete ? "finalizing" : stageMap[stage] || "rendering_scenes";
+        try {
+          await updateRenderJob(jobId, {
+            progress: isRendererComplete ? 99 : Math.min(progress, 99),
+            currentStage: currentStage as any,
+            stageMessage: isRendererComplete ? "Creating video library entry..." : message,
+          });
+        } catch (_) { /* non-critical */ }
+      },
+    };
+
+    // Execute the render
+    console.log(`[render] Starting real render for job ${jobId} (${scenes.length} scenes, voice: ${renderOptions.voiceId})`);
+    
+    let result;
+    if (presenterImagePath) {
+      result = await renderPresenterVideo(renderOptions);
+    } else {
+      result = await renderAnimatedVideo(renderOptions);
+    }
+
+    // Create video library entry before the UI can show 100%.
+    await createVideo({
+      projectId: job.projectId,
+      renderJobId: job.id,
+      userId: job.userId,
+      title: script.title || `Video #${job.id}`,
+      format: (job.format ?? "16:9") as "16:9" | "9:16" | "1:1",
+      durationSeconds: result.durationSeconds,
+      fileSizeMb: result.fileSizeMb,
+      localPath: result.outputPath,
+      voiceId: job.voiceId ?? undefined,
+    });
+
+    // Mark job complete with output path only after the video record exists.
+    await updateRenderJob(jobId, {
+      status: "complete",
+      progress: 100,
+      currentStage: "complete",
+      stageMessage: "Render complete!",
+      completedAt: new Date(),
+      outputPath: result.outputPath,
+      durationSeconds: result.durationSeconds,
+      fileSizeMb: result.fileSizeMb,
+    });
+
+    // Update roadmap page status if applicable
+    try {
+      const pages = await getRoadmapPagesByProject(job.projectId);
+      if (script) {
+        const matchedPage = pages.find(
+          (p) => p.pageName && script.title && script.title.toLowerCase().includes(p.pageName.toLowerCase())
+        );
+        if (matchedPage) {
+          await updateRoadmapPage(matchedPage.id, { renderStatus: "complete" });
+        }
+      }
+    } catch (_) { /* roadmap update is best-effort */ }
+
+    console.log(`[render] Job ${jobId} completed: ${result.outputPath} (${result.durationSeconds}s, ${result.fileSizeMb}MB)`);
+
+  } catch (err: any) {
+    console.error(`[render] Job ${jobId} failed:`, err);
+    await updateRenderJob(jobId, {
+      status: "failed",
+      errorMessage: err.message || "Unknown render error",
+      currentStage: "queued",
+      stageMessage: `Failed: ${err.message || "Unknown error"}`,
+    }).catch(() => {});
+  } finally {
+    activeRenders.delete(jobId);
+  }
+}
+
+/**
+ * Resume any queued or in-progress render jobs on server startup.
+ */
+export async function resumeRenderSimulations(): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+
+  const activeJobs = await db
+    .select()
+    .from(renderJobs)
+    .where(inArray(renderJobs.status, ["queued", "rendering"]));
+
+  for (const job of activeJobs) {
+    console.log(`[render] Resuming job ${job.id} (status: ${job.status}, progress: ${job.progress}%)`);
+    // Start each job with a small delay to avoid overwhelming the system
+    setTimeout(() => simulateRenderJobProgress(job.id, job.progress ?? 0), 2000);
+  }
+}
+
+/**
+ * Backfill: for every completed render job that has no corresponding video record,
+ * create one. Called once at server startup.
+ */
+export async function backfillMissingVideos(): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+
+  try {
+    const completedJobs = await db
+      .select()
+      .from(renderJobs)
+      .where(eq(renderJobs.status, "complete"));
+
+    for (const job of completedJobs) {
+      const existing = await db
+        .select({ id: videos.id })
+        .from(videos)
+        .where(eq(videos.renderJobId, job.id))
+        .limit(1);
+
+      if (existing.length > 0) continue;
+
+      let videoTitle = `Rendered Video #${job.id}`;
+      try {
+        const script = await getScriptById(job.scriptId);
+        if (script?.title) videoTitle = script.title;
+      } catch (_) { /* ignore */ }
+
+      await createVideo({
+        projectId: job.projectId,
+        renderJobId: job.id,
+        userId: job.userId,
+        title: videoTitle,
+        format: (job.format ?? "16:9") as "16:9" | "9:16" | "1:1",
+        durationSeconds: job.durationSeconds ?? 60,
+        fileSizeMb: job.fileSizeMb ?? 5,
+        localPath: job.outputPath ?? undefined,
+        voiceId: job.voiceId ?? undefined,
+      });
+
+      console.log(`[backfill] Created missing video record for job #${job.id}: "${videoTitle}"`);
+    }
+  } catch (err) {
+    console.error("[backfill] Error:", err);
+  }
+}
