@@ -383,7 +383,7 @@ async function renderHTMLToSilentVideoSegment(
   const ffmpegStart = nowMs();
   await execAsync(
     `ffmpeg -y -framerate ${fps} -i "${path.join(frameDir, "frame_%05d.png")}" ` +
-      `-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t ${duration} ` +
+      `-f lavfi -i anullsrc=channel_layout=mono:sample_rate=24000 -t ${duration} ` +
       `-c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 192k ` +
       `-pix_fmt yuv420p -shortest "${outputPath}"`
   );
