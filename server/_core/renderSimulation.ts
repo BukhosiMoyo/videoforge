@@ -38,6 +38,14 @@ import {
   writeMediaSelectionPlanMetadata,
 } from "./mediaSelectionPlan.js";
 import { normalizeSocialLinks, type BrandIdentity } from "./brandIdentity.js";
+import {
+  createRenderTimingMetadata,
+  elapsedMs,
+  nowMs,
+  writeRenderTimingMetadata,
+  type RenderTimingMetadata,
+} from "./renderTimings.js";
+import { getStockMediaTiming, resetStockMediaTiming } from "./stockMedia.js";
 
 // Track active renders to avoid duplicate processing
 const activeRenders = new Set<number>();
@@ -119,6 +127,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
     let selectedMediaAssetsForRender: SelectedMediaAsset[] = [];
     let beatPlansForRender: BeatPlan[] = [];
     let beatCopyPlansForRender: BeatCopyPlan[] = [];
+    const timings: RenderTimingMetadata = createRenderTimingMetadata(job.id);
 
     try {
       const { getProjectById } = await import("../db");
@@ -151,7 +160,9 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
     if ((job as any).websiteUrl) websiteUrl = (job as any).websiteUrl;
 
     try {
+      const metadataStart = nowMs();
       const sceneMemoryPath = await writeSceneMemoryMetadata(job.id, sceneMemory);
+      timings.metadataWritingMs += elapsedMs(metadataStart);
       console.log(`[sceneMemory] Job ${job.id} initialized: ${JSON.stringify(sceneMemory)}`);
       console.log(`[sceneMemory] Job ${job.id} metadata written to ${sceneMemoryPath}`);
     } catch (err) {
@@ -159,6 +170,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
     }
 
     try {
+      const visualStrategyStart = nowMs();
       visualStrategy = await generateVisualStrategy({
         projectName,
         videoTitle,
@@ -170,7 +182,11 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
         conversionGoal,
         scenes,
       });
+      timings.visualStrategyMs += elapsedMs(visualStrategyStart);
+      timings.llmPlanningMs += timings.visualStrategyMs;
+      const metadataStart = nowMs();
       const visualStrategyPath = await writeVisualStrategyMetadata(job.id, visualStrategy);
+      timings.metadataWritingMs += elapsedMs(metadataStart);
       console.log(`[visualStrategy] Job ${job.id} strategy: ${JSON.stringify(visualStrategy)}`);
       console.log(`[visualStrategy] Job ${job.id} metadata written to ${visualStrategyPath}`);
     } catch (err) {
@@ -179,6 +195,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
 
     if (visualStrategy) {
       try {
+        const directedScenesStart = nowMs();
         const directedScenes = await generateDirectedScenes({
           videoTitle,
           scenes,
@@ -194,7 +211,11 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
             conversionGoal: conversionGoal ?? undefined,
           },
         });
+        timings.directedScenesMs += elapsedMs(directedScenesStart);
+        timings.llmPlanningMs += timings.directedScenesMs;
+        const directedMetadataStart = nowMs();
         const directedScenesPath = await writeDirectedScenesMetadata(job.id, directedScenes);
+        timings.metadataWritingMs += elapsedMs(directedMetadataStart);
         for (const directedScene of directedScenes) {
           sceneMemory = updateSceneMemoryFromPlannedScene(
             sceneMemory,
@@ -215,11 +236,14 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
             }
           );
         }
+        const sceneMemoryMetadataStart = nowMs();
         const updatedSceneMemoryPath = await writeSceneMemoryMetadata(job.id, sceneMemory);
+        timings.metadataWritingMs += elapsedMs(sceneMemoryMetadataStart);
         console.log(`[directedScenes] Job ${job.id} metadata written to ${directedScenesPath}`);
         console.log(`[sceneMemory] Job ${job.id} updated metadata written to ${updatedSceneMemoryPath}`);
 
         try {
+          const beatPlansStart = nowMs();
           const beatPlans = await generateBeatPlans({
             videoTitle,
             visualStrategy,
@@ -235,11 +259,16 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
               conversionGoal: conversionGoal ?? undefined,
             },
           });
+          timings.beatPlansMs += elapsedMs(beatPlansStart);
+          timings.llmPlanningMs += timings.beatPlansMs;
+          const beatPlansMetadataStart = nowMs();
           const beatPlansPath = await writeBeatPlansMetadata(job.id, beatPlans);
+          timings.metadataWritingMs += elapsedMs(beatPlansMetadataStart);
           beatPlansForRender = beatPlans;
           console.log(`[beatPlans] Job ${job.id} metadata written to ${beatPlansPath}`);
 
           try {
+            const beatCopyStart = nowMs();
             const beatCopyPlans = await generateBeatCopyPlans({
               videoTitle,
               visualStrategy,
@@ -254,14 +283,19 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
                 conversionGoal: conversionGoal ?? undefined,
               },
             });
+            timings.beatCopyMs += elapsedMs(beatCopyStart);
+            timings.llmPlanningMs += timings.beatCopyMs;
             beatCopyPlansForRender = beatCopyPlans;
+            const beatCopyMetadataStart = nowMs();
             const beatCopyPath = await writeBeatCopyMetadata(job.id, beatCopyPlans);
+            timings.metadataWritingMs += elapsedMs(beatCopyMetadataStart);
             console.log(`[beatCopy] Job ${job.id} metadata written to ${beatCopyPath}`);
           } catch (err) {
             console.warn(`[beatCopy] Job ${job.id} metadata skipped:`, err);
           }
 
           try {
+            const mediaNeedsStart = nowMs();
             const mediaNeedsPlan = await generateMediaNeeds({
               videoTitle,
               visualStrategy,
@@ -278,7 +312,11 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
                 conversionGoal: conversionGoal ?? undefined,
               },
             });
+            timings.mediaNeedsMs += elapsedMs(mediaNeedsStart);
+            timings.llmPlanningMs += timings.mediaNeedsMs;
+            const mediaNeedsMetadataStart = nowMs();
             const mediaNeedsPath = await writeMediaNeedsMetadata(job.id, mediaNeedsPlan);
+            timings.metadataWritingMs += elapsedMs(mediaNeedsMetadataStart);
             console.log(`[mediaNeeds] Job ${job.id} metadata written to ${mediaNeedsPath}`);
 
             try {
@@ -286,12 +324,20 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
                 mediaNeedsPlan,
                 createEmptyMediaSelectionMemory()
               );
+              resetStockMediaTiming();
+              const previewStart = nowMs();
               const previewMediaSelectionPlan = await previewSelectMediaForPlan(mediaSelectionPlan, {
                 format: (job.format || "16:9") as "16:9" | "9:16" | "1:1",
                 maxNeedsPerScene: 2,
               });
+              const previewStockTiming = getStockMediaTiming();
+              timings.mediaSelectionPreviewMs += elapsedMs(previewStart);
+              timings.mediaMs += timings.mediaSelectionPreviewMs;
+              timings.posterFrameExtractionMs += previewStockTiming.posterFrameExtractionMs;
               selectedMediaAssetsForRender = previewMediaSelectionPlan.selectedAssets;
+              const mediaSelectionMetadataStart = nowMs();
               const mediaSelectionPath = await writeMediaSelectionPlanMetadata(job.id, previewMediaSelectionPlan);
+              timings.metadataWritingMs += elapsedMs(mediaSelectionMetadataStart);
               console.log(`[mediaSelectionPlan] Job ${job.id} metadata written to ${mediaSelectionPath}`);
             } catch (err) {
               console.warn(`[mediaSelectionPlan] Job ${job.id} metadata skipped:`, err);
@@ -338,6 +384,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
       selectedMediaAssets: selectedMediaAssetsForRender,
       beatPlans: beatPlansForRender,
       beatCopyPlans: beatCopyPlansForRender,
+      timings,
       onProgress: async (progress: number, stage: string, message: string) => {
         const stageMap: Record<string, string> = {
           synthesizing_voice: "synthesizing_voice",

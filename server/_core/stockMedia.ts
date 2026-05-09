@@ -28,6 +28,42 @@ type SceneMediaInput = {
   format: "16:9" | "9:16" | "1:1";
 };
 
+export type StockMediaTimingSnapshot = {
+  searchMs: number;
+  downloadMs: number;
+  posterFrameExtractionMs: number;
+  cacheHits: number;
+  downloads: number;
+};
+
+const stockMediaTiming: StockMediaTimingSnapshot = {
+  searchMs: 0,
+  downloadMs: 0,
+  posterFrameExtractionMs: 0,
+  cacheHits: 0,
+  downloads: 0,
+};
+
+function nowMs(): number {
+  return Number(process.hrtime.bigint() / BigInt(1000000));
+}
+
+function elapsedMs(startMs: number): number {
+  return Math.max(0, nowMs() - startMs);
+}
+
+export function resetStockMediaTiming(): void {
+  stockMediaTiming.searchMs = 0;
+  stockMediaTiming.downloadMs = 0;
+  stockMediaTiming.posterFrameExtractionMs = 0;
+  stockMediaTiming.cacheHits = 0;
+  stockMediaTiming.downloads = 0;
+}
+
+export function getStockMediaTiming(): StockMediaTimingSnapshot {
+  return { ...stockMediaTiming };
+}
+
 export type StockMediaQueryInput = {
   query: string;
   sceneIndex: number;
@@ -104,15 +140,19 @@ async function downloadAsset(url: string, filename: string): Promise<string> {
 
   try {
     await fs.access(localPath);
+    stockMediaTiming.cacheHits += 1;
     return localPath;
   } catch {
     // Download below.
   }
 
+  const start = nowMs();
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Media download failed: ${response.status}`);
   const buffer = Buffer.from(await response.arrayBuffer());
   await fs.writeFile(localPath, buffer);
+  stockMediaTiming.downloadMs += elapsedMs(start);
+  stockMediaTiming.downloads += 1;
   return localPath;
 }
 
@@ -125,6 +165,7 @@ async function extractVideoPoster(videoPath: string): Promise<string | undefined
     // Extract below.
   }
 
+  const start = nowMs();
   await execFile("ffmpeg", [
     "-y",
     "-ss", "1.5",
@@ -135,6 +176,7 @@ async function extractVideoPoster(videoPath: string): Promise<string | undefined
   ]).catch((err) => {
     console.warn(`[stockMedia] Could not extract poster for ${videoPath}: ${err.message}`);
   });
+  stockMediaTiming.posterFrameExtractionMs += elapsedMs(start);
 
   try {
     await fs.access(posterPath);
@@ -146,6 +188,7 @@ async function extractVideoPoster(videoPath: string): Promise<string | undefined
 
 async function searchPexelsVideo(input: SceneMediaInput, query: string): Promise<StockMediaAsset | null> {
   if (!ENV.pexelsApiKey) return null;
+  const searchStart = nowMs();
 
   const page = (parseInt(hash(`${query}:${input.sceneIndex}`).slice(0, 2), 16) % 5) + 1;
   const url = new URL("https://api.pexels.com/v1/videos/search");
@@ -158,6 +201,7 @@ async function searchPexelsVideo(input: SceneMediaInput, query: string): Promise
   const response = await fetch(url, {
     headers: { Authorization: ENV.pexelsApiKey },
   });
+  stockMediaTiming.searchMs += elapsedMs(searchStart);
   if (!response.ok) return null;
   const data = await response.json() as {
     videos?: Array<{
@@ -197,6 +241,7 @@ async function searchPexelsVideo(input: SceneMediaInput, query: string): Promise
 
 async function searchPexelsPhoto(input: SceneMediaInput, query: string): Promise<StockMediaAsset | null> {
   if (!ENV.pexelsApiKey) return null;
+  const searchStart = nowMs();
 
   const page = (parseInt(hash(`photo:${query}:${input.sceneIndex}`).slice(0, 2), 16) % 8) + 1;
   const url = new URL("https://api.pexels.com/v1/search");
@@ -208,6 +253,7 @@ async function searchPexelsPhoto(input: SceneMediaInput, query: string): Promise
   const response = await fetch(url, {
     headers: { Authorization: ENV.pexelsApiKey },
   });
+  stockMediaTiming.searchMs += elapsedMs(searchStart);
   if (!response.ok) return null;
   const data = await response.json() as {
     photos?: Array<{
@@ -238,6 +284,7 @@ async function searchPexelsPhoto(input: SceneMediaInput, query: string): Promise
 
 async function searchUnsplashPhoto(input: SceneMediaInput, query: string): Promise<StockMediaAsset | null> {
   if (!ENV.unsplashAccessKey) return null;
+  const searchStart = nowMs();
 
   const page = (parseInt(hash(`unsplash:${query}:${input.sceneIndex}`).slice(0, 2), 16) % 8) + 1;
   const url = new URL("https://api.unsplash.com/search/photos");
@@ -249,6 +296,7 @@ async function searchUnsplashPhoto(input: SceneMediaInput, query: string): Promi
   const response = await fetch(url, {
     headers: { Authorization: `Client-ID ${ENV.unsplashAccessKey}` },
   });
+  stockMediaTiming.searchMs += elapsedMs(searchStart);
   if (!response.ok) return null;
   const data = await response.json() as {
     results?: Array<{

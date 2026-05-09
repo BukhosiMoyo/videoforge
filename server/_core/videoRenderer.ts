@@ -15,11 +15,12 @@ import path from "path";
 import { pathToFileURL } from "url";
 import { ENV } from "./env.js";
 import { generateAllSceneHtml, type VideoTheme, type BrandColors } from "./sceneHtmlGenerator.js";
-import { resolveSceneStockMedia, type StockMediaAsset } from "./stockMedia.js";
+import { getStockMediaTiming, resetStockMediaTiming, resolveSceneStockMedia, type StockMediaAsset } from "./stockMedia.js";
 import type { SelectedMediaAsset } from "./mediaSelectionPlan.js";
 import type { BeatPlan, VisualBeat } from "./beatPlans.js";
 import type { BeatCopy, BeatCopyPlan } from "./beatCopy.js";
 import { createOutroPlan, type BrandIdentity, type OutroMetadata, type OutroPlan } from "./brandIdentity.js";
+import { elapsedMs, getOrCreateSceneTiming, nowMs, writeRenderTimingMetadata, type RenderTimingMetadata } from "./renderTimings.js";
 
 const execAsync = promisify(execCb);
 
@@ -73,6 +74,7 @@ export interface RenderOptions {
   selectedMediaAssets?: SelectedMediaAsset[];
   beatPlans?: BeatPlan[];
   beatCopyPlans?: BeatCopyPlan[];
+  timings?: RenderTimingMetadata;
   onProgress?: (progress: number, stage: string, message: string) => void;
 }
 
@@ -258,10 +260,13 @@ async function renderHTMLToVideoSegment(
   duration: number,
   fps: number,
   onFrameProgress?: (frame: number, frameCount: number) => void
-): Promise<void> {
+): Promise<{ frameCaptureMs: number; ffmpegMs: number; screenshotCount: number }> {
   const puppeteer = await import("puppeteer");
   const frameDir = path.join(TEMP_DIR, `frames_${Date.now()}_${Math.random().toString(36).slice(2)}`);
   await fs.mkdir(frameDir, { recursive: true });
+  let frameCaptureMs = 0;
+  let ffmpegMs = 0;
+  let frameCount = Math.max(1, Math.ceil(duration * fps));
 
   const browser = await puppeteer.default.launch({
     headless: true,
@@ -269,6 +274,7 @@ async function renderHTMLToVideoSegment(
   });
 
   try {
+    const captureStart = nowMs();
     const page = await browser.newPage();
     await page.setViewport({ width, height });
     await page.setContent(html, { waitUntil: "networkidle0", timeout: 30000 }).catch(async () => {
@@ -277,7 +283,7 @@ async function renderHTMLToVideoSegment(
     // Allow CSS animations and fonts to load
     await new Promise((r) => setTimeout(r, 800));
 
-    const frameCount = Math.max(1, Math.ceil(duration * fps));
+    frameCount = Math.max(1, Math.ceil(duration * fps));
     for (let frame = 0; frame < frameCount; frame++) {
       const timeMs = frameCount === 1 ? 0 : (frame / (frameCount - 1)) * duration * 1000;
       await page.evaluate((ms) => {
@@ -301,17 +307,21 @@ async function renderHTMLToVideoSegment(
       }
     }
     await page.close();
+    frameCaptureMs = elapsedMs(captureStart);
   } finally {
     await browser.close();
   }
 
+  const ffmpegStart = nowMs();
   await execAsync(
     `ffmpeg -y -framerate ${fps} -i "${path.join(frameDir, "frame_%05d.png")}" -i "${audioPath}" ` +
       `-c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 192k ` +
       `-pix_fmt yuv420p -shortest "${outputPath}"`
   );
+  ffmpegMs = elapsedMs(ffmpegStart);
 
   await fs.rm(frameDir, { recursive: true, force: true });
+  return { frameCaptureMs, ffmpegMs, screenshotCount: frameCount };
 }
 
 async function renderHTMLToSilentVideoSegment(
@@ -322,10 +332,13 @@ async function renderHTMLToSilentVideoSegment(
   duration: number,
   fps: number,
   onFrameProgress?: (frame: number, frameCount: number) => void
-): Promise<void> {
+): Promise<{ frameCaptureMs: number; ffmpegMs: number; screenshotCount: number }> {
   const puppeteer = await import("puppeteer");
   const frameDir = path.join(TEMP_DIR, `frames_${Date.now()}_${Math.random().toString(36).slice(2)}`);
   await fs.mkdir(frameDir, { recursive: true });
+  let frameCaptureMs = 0;
+  let ffmpegMs = 0;
+  let frameCount = Math.max(1, Math.ceil(duration * fps));
 
   const browser = await puppeteer.default.launch({
     headless: true,
@@ -333,6 +346,7 @@ async function renderHTMLToSilentVideoSegment(
   });
 
   try {
+    const captureStart = nowMs();
     const page = await browser.newPage();
     await page.setViewport({ width, height });
     await page.setContent(html, { waitUntil: "networkidle0", timeout: 30000 }).catch(async () => {
@@ -340,7 +354,7 @@ async function renderHTMLToSilentVideoSegment(
     });
     await new Promise((r) => setTimeout(r, 800));
 
-    const frameCount = Math.max(1, Math.ceil(duration * fps));
+    frameCount = Math.max(1, Math.ceil(duration * fps));
     for (let frame = 0; frame < frameCount; frame++) {
       const timeMs = frameCount === 1 ? 0 : (frame / (frameCount - 1)) * duration * 1000;
       await page.evaluate((ms) => {
@@ -361,18 +375,22 @@ async function renderHTMLToSilentVideoSegment(
       }
     }
     await page.close();
+    frameCaptureMs = elapsedMs(captureStart);
   } finally {
     await browser.close();
   }
 
+  const ffmpegStart = nowMs();
   await execAsync(
     `ffmpeg -y -framerate ${fps} -i "${path.join(frameDir, "frame_%05d.png")}" ` +
       `-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t ${duration} ` +
       `-c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 192k ` +
       `-pix_fmt yuv420p -shortest "${outputPath}"`
   );
+  ffmpegMs = elapsedMs(ffmpegStart);
 
   await fs.rm(frameDir, { recursive: true, force: true });
+  return { frameCaptureMs, ffmpegMs, screenshotCount: frameCount };
 }
 
 async function seekPageVideos(page: any, seconds: number): Promise<void> {
@@ -460,7 +478,7 @@ async function assembleVideo(
   segmentPaths: string[],
   outputPath: string,
   _format: "16:9" | "9:16" | "1:1"
-): Promise<void> {
+): Promise<number> {
   const concatDir = path.join(TEMP_DIR, `concat_${Date.now()}`);
   await fs.mkdir(concatDir, { recursive: true });
 
@@ -468,11 +486,14 @@ async function assembleVideo(
   const concatContent = segmentPaths.map((p) => `file '${p}'`).join("\n");
   await fs.writeFile(concatListPath, concatContent);
 
+  const start = nowMs();
   await execAsync(
     `ffmpeg -y -f concat -safe 0 -i "${concatListPath}" -c copy "${outputPath}"`
   );
+  const finalConcatMs = elapsedMs(start);
 
   await fs.rm(concatDir, { recursive: true, force: true });
+  return finalConcatMs;
 }
 
 // ─── Stable HTML Scene Generator ─────────────────────────────────────────────
@@ -1290,6 +1311,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     selectedMediaAssets,
     beatPlans,
     beatCopyPlans,
+    timings,
     onProgress,
   } = options;
 
@@ -1302,6 +1324,22 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     "1:1": { width: 1080, height: 1080 },
   };
   const { width, height } = dimensions[format];
+  if (timings) {
+    timings.renderConfig = {
+      fps: 24,
+      format,
+      width,
+      height,
+      frameCaptureMode: "sequential-puppeteer-screenshots",
+      browserLifecycle: "new-browser-per-scene",
+      ffmpegPreset: "veryfast",
+      useMediaSelectionPlan: ENV.useMediaSelectionPlan,
+      useBeatRendering: ENV.useBeatRendering,
+      useBrandedOutro: ENV.useBrandedOutro,
+    };
+    timings.notes.push("Frame capture uses Puppeteer screenshots sequentially for every rendered frame.");
+    timings.notes.push("Each scene render opens a new Puppeteer browser/page, then FFmpeg encodes that scene.");
+  }
 
   // ── Step 1: Generate TTS audio for all scenes ─────────────────────────────
   onProgress?.(5, "synthesizing_voice", "Generating voiceover audio for all scenes...");
@@ -1317,8 +1355,16 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     );
 
     const audioPath = path.join(AUDIO_DIR, `job_${jobId}_scene_${i}.mp3`);
+    const ttsStart = nowMs();
     await generateTTSAudio(scene.narration, voiceId, voiceSpeed, audioPath);
+    const ttsMs = elapsedMs(ttsStart);
     const duration = await getAudioDuration(audioPath);
+    if (timings) {
+      const sceneTiming = getOrCreateSceneTiming(timings, scene.id);
+      sceneTiming.ttsMs += ttsMs;
+      sceneTiming.durationSeconds = duration;
+      timings.ttsMs += ttsMs;
+    }
     audioFiles.push({ path: audioPath, duration });
   }
 
@@ -1352,6 +1398,8 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       );
       let media: StockMediaAsset | null = null;
       let usage: MediaUsageScene | null = null;
+      resetStockMediaTiming();
+      const mediaStart = nowMs();
 
       if (ENV.useMediaSelectionPlan) {
         const selectedAsset = findSelectedMediaForScene(scene, selectedMediaAssets);
@@ -1404,6 +1452,15 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
         }
       }
 
+      const mediaMs = elapsedMs(mediaStart);
+      const stockTiming = getStockMediaTiming();
+      if (timings) {
+        const sceneTiming = getOrCreateSceneTiming(timings, scene.id);
+        sceneTiming.mediaMs += mediaMs;
+        sceneTiming.posterFrameExtractionMs += stockTiming.posterFrameExtractionMs;
+        timings.mediaMs += mediaMs;
+        timings.posterFrameExtractionMs += stockTiming.posterFrameExtractionMs;
+      }
       mediaUsage.scenes.push(usage ?? {
         sceneId: scene.id,
         usedSource: "fallback_no_media",
@@ -1430,9 +1487,14 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     }
   }
 
-  writeMediaUsageMetadata(jobId, mediaUsage)
-    .then(outputPath => console.log(`[mediaUsage] Job ${jobId} metadata written to ${outputPath}`))
-    .catch(err => console.warn(`[mediaUsage] Job ${jobId} metadata skipped:`, err));
+  try {
+    const metadataStart = nowMs();
+    const outputPath = await writeMediaUsageMetadata(jobId, mediaUsage);
+    if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
+    console.log(`[mediaUsage] Job ${jobId} metadata written to ${outputPath}`);
+  } catch (err) {
+    console.warn(`[mediaUsage] Job ${jobId} metadata skipped:`, err);
+  }
 
   const beatRenderingMetadata: BeatRenderingMetadata = {
     enabled: ENV.useBeatRendering,
@@ -1441,6 +1503,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
   };
 
   let htmlSlides: string[];
+  const htmlGenerationStart = nowMs();
   if (process.env.VIDEOFORGE_AI_HTML === "1") {
     try {
     htmlSlides = await generateAllSceneHtml({
@@ -1513,10 +1576,23 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       return generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i]);
     });
   }
+  const htmlGenerationMs = elapsedMs(htmlGenerationStart);
+  if (timings) {
+    timings.htmlGenerationMs += htmlGenerationMs;
+    const perSceneHtmlMs = scenes.length ? Math.round(htmlGenerationMs / scenes.length) : 0;
+    for (const scene of scenes) {
+      getOrCreateSceneTiming(timings, scene.id).htmlGenerationMs += perSceneHtmlMs;
+    }
+  }
 
-  writeBeatRenderingMetadata(jobId, beatRenderingMetadata)
-    .then(outputPath => console.log(`[beatRendering] Job ${jobId} metadata written to ${outputPath}`))
-    .catch(err => console.warn(`[beatRendering] Job ${jobId} metadata skipped:`, err));
+  try {
+    const metadataStart = nowMs();
+    const outputPath = await writeBeatRenderingMetadata(jobId, beatRenderingMetadata);
+    if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
+    console.log(`[beatRendering] Job ${jobId} metadata written to ${outputPath}`);
+  } catch (err) {
+    console.warn(`[beatRendering] Job ${jobId} metadata skipped:`, err);
+  }
 
   // ── Step 3: Screenshot each HTML slide ───────────────────────────────────
   const fps = 24;
@@ -1534,7 +1610,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
 
     const segmentPath = path.join(jobDir, `segment_${i.toString().padStart(3, "0")}.mp4`);
     const html = htmlSlides[i] ?? generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i]);
-    await renderHTMLToVideoSegment(
+    const renderMetrics = await renderHTMLToVideoSegment(
       html,
       audioFiles[i].path,
       segmentPath,
@@ -1553,6 +1629,15 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
         );
       }
     );
+    if (timings) {
+      const sceneTiming = getOrCreateSceneTiming(timings, scene.id);
+      sceneTiming.frameCaptureMs += renderMetrics.frameCaptureMs;
+      sceneTiming.ffmpegMs += renderMetrics.ffmpegMs;
+      sceneTiming.screenshotCount += renderMetrics.screenshotCount;
+      timings.frameCaptureMs += renderMetrics.frameCaptureMs;
+      timings.ffmpegMs += renderMetrics.ffmpegMs;
+      timings.screenshotCount += renderMetrics.screenshotCount;
+    }
 
     segmentPaths.push(segmentPath);
   }
@@ -1566,6 +1651,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
   }) : null;
 
   if (!ENV.useBrandedOutro) {
+    const metadataStart = nowMs();
     await writeOutroMetadata(jobId, {
       enabled: false,
       logoUsed: false,
@@ -1575,8 +1661,11 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       socialLinksCount: brandIdentity?.socialLinks?.length ?? 0,
       duration: 0,
       fallbackReason: "VIDEOFORGE_USE_BRANDED_OUTRO is not enabled.",
+    }).then(() => {
+      if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
     }).catch(err => console.warn(`[outro] Job ${jobId} metadata skipped:`, err));
   } else if (!outroPlan) {
+    const metadataStart = nowMs();
     await writeOutroMetadata(jobId, {
       enabled: true,
       logoUsed: false,
@@ -1586,13 +1675,15 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       socialLinksCount: 0,
       duration: 0,
       fallbackReason: "No brand identity was available for outro rendering.",
+    }).then(() => {
+      if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
     }).catch(err => console.warn(`[outro] Job ${jobId} metadata skipped:`, err));
   } else {
     try {
       onProgress?.(79, "rendering_scenes", "Rendering branded outro...");
       const outroPath = path.join(jobDir, `segment_${scenes.length.toString().padStart(3, "0")}_outro.mp4`);
       const outroHtml = generateOutroHTML(outroPlan, format, brandIdentity, brandPrimary, brandSecondary, brandBackground);
-      await renderHTMLToSilentVideoSegment(
+      const outroMetrics = await renderHTMLToSilentVideoSegment(
         outroHtml,
         outroPath,
         width,
@@ -1600,8 +1691,15 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
         outroPlan.durationSeconds,
         fps
       );
+      if (timings) {
+        timings.frameCaptureMs += outroMetrics.frameCaptureMs;
+        timings.ffmpegMs += outroMetrics.ffmpegMs;
+        timings.screenshotCount += outroMetrics.screenshotCount;
+        timings.notes.push(`Branded outro added ${outroMetrics.screenshotCount} screenshots.`);
+      }
       segmentPaths.push(outroPath);
       outroDuration = outroPlan.durationSeconds;
+      const metadataStart = nowMs();
       const outroMetadataPath = await writeOutroMetadata(jobId, {
         enabled: true,
         logoUsed: Boolean(outroPlan.logoUrl),
@@ -1612,9 +1710,11 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
         duration: outroPlan.durationSeconds,
         fallbackReason: null,
       });
+      if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
       console.log(`[outro] Job ${jobId} metadata written to ${outroMetadataPath}`);
     } catch (err) {
       console.warn(`[outro] Job ${jobId} render skipped:`, err);
+      const metadataStart = nowMs();
       await writeOutroMetadata(jobId, {
         enabled: true,
         logoUsed: false,
@@ -1624,6 +1724,8 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
         socialLinksCount: outroPlan.socialLinks?.length ?? 0,
         duration: 0,
         fallbackReason: err instanceof Error ? err.message : "Outro render failed.",
+      }).then(() => {
+        if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
       }).catch(metadataErr => console.warn(`[outro] Job ${jobId} metadata skipped:`, metadataErr));
     }
   }
@@ -1633,7 +1735,11 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
 
   const outputFilename = `video_${jobId}_${Date.now()}.mp4`;
   const outputPath = path.join(VIDEOS_DIR, outputFilename);
-  await assembleVideo(segmentPaths, outputPath, format);
+  const finalConcatMs = await assembleVideo(segmentPaths, outputPath, format);
+  if (timings) {
+    timings.finalConcatMs += finalConcatMs;
+    timings.ffmpegMs += finalConcatMs;
+  }
 
   const stats = await fs.stat(outputPath);
   const fileSizeMb = parseFloat((stats.size / (1024 * 1024)).toFixed(2));
@@ -1643,6 +1749,13 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
   await fs.rm(jobDir, { recursive: true, force: true });
 
   onProgress?.(100, "complete", "Render complete!");
+
+  if (timings) {
+    timings.totalMs = Math.max(0, Date.now() - Date.parse(timings.startedAt));
+    writeRenderTimingMetadata(timings)
+      .then(outputPath => console.log(`[timings] Job ${jobId} metadata written to ${outputPath}`))
+      .catch(err => console.warn(`[timings] Job ${jobId} metadata skipped:`, err));
+  }
 
   return {
     outputPath,
