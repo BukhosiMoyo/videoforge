@@ -27,6 +27,8 @@ import {
   type SceneMemory,
 } from "./sceneMemory.js";
 import { generateDirectedScenes, writeDirectedScenesMetadata } from "./directedScenes.js";
+import { selectMusicForStrategy, type BackgroundMusicPlan } from "./backgroundMusic.js";
+import { writeMusicMetadata } from "./musicMetadata.js";
 import { generateBeatPlans, writeBeatPlansMetadata, type BeatPlan } from "./beatPlans.js";
 import { generateBeatCopyPlans, writeBeatCopyMetadata, type BeatCopyPlan } from "./beatCopy.js";
 import { generateMediaNeeds, writeMediaNeedsMetadata } from "./mediaNeeds.js";
@@ -193,7 +195,30 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
       console.warn(`[visualStrategy] Job ${job.id} strategy metadata skipped:`, err);
     }
 
+    let backgroundMusic: BackgroundMusicPlan | null = null;
     if (visualStrategy) {
+      try {
+        const musicStart = nowMs();
+        backgroundMusic = await selectMusicForStrategy(visualStrategy);
+        const metadataStart = nowMs();
+        const musicMetadataPath = await writeMusicMetadata(job.id, {
+          enabled: !!backgroundMusic,
+          trackId: backgroundMusic?.track.id,
+          trackTitle: backgroundMusic?.track.title,
+          mood: backgroundMusic?.track.mood,
+          volume: backgroundMusic?.volume,
+          fadeInSeconds: backgroundMusic?.fadeInSeconds,
+          fadeOutSeconds: backgroundMusic?.fadeOutSeconds,
+          loop: backgroundMusic?.loop,
+          fallbackReason: backgroundMusic ? null : "No suitable track found or missing file.",
+        });
+        timings.metadataWritingMs += elapsedMs(metadataStart);
+        console.log(`[music] Job ${job.id} selected track: ${backgroundMusic?.track.title || "None"}`);
+        console.log(`[music] Job ${job.id} metadata written to ${musicMetadataPath}`);
+      } catch (err) {
+        console.warn(`[music] Job ${job.id} selection skipped:`, err);
+      }
+
       try {
         const directedScenesStart = nowMs();
         const directedScenes = await generateDirectedScenes({
@@ -371,7 +396,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
       voiceId: job.voiceId || "am_liam",
       voiceSpeed: job.voiceSpeed || 1.0,
       format: (job.format || "16:9") as "16:9" | "9:16" | "1:1",
-      quality: "high",
+      quality: (job.quality || "high") as "preview" | "draft" | "high",
       presenterImagePath,
       projectName,
       videoTitle,
@@ -385,6 +410,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
       beatPlans: beatPlansForRender,
       beatCopyPlans: beatCopyPlansForRender,
       timings,
+      backgroundMusic: backgroundMusic || undefined,
       onProgress: async (progress: number, stage: string, message: string) => {
         const stageMap: Record<string, string> = {
           synthesizing_voice: "synthesizing_voice",

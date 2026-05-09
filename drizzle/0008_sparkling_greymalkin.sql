@@ -1,0 +1,1 @@
+ALTER TABLE `renderJobs` MODIFY COLUMN `quality` enum('preview','draft','high') DEFAULT 'draft';

@@ -121,7 +121,7 @@ export const renderJobs = mysqlTable("renderJobs", {
   voiceId: varchar("voiceId", { length: 64 }),
   voiceSpeed: float("voiceSpeed").default(1.2),
   format: mysqlEnum("format", ["16:9", "9:16", "1:1"]).default("16:9"),
-  quality: mysqlEnum("quality", ["draft", "high"]).default("draft"),
+  quality: mysqlEnum("quality", ["preview", "draft", "high"]).default("draft"),
   status: mysqlEnum("status", ["queued", "rendering", "complete", "failed"]).default("queued"),
   progress: int("progress").default(0),
   currentStage: mysqlEnum("currentStage", ["queued", "analyzing", "synthesizing_voice", "rendering_scenes", "encoding", "finalizing", "complete"]).default("queued"),

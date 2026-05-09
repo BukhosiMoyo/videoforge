@@ -22,6 +22,10 @@ export type SelectedMediaAsset = {
   attribution?: string;
   safeZone?: string;
   compositionNeed?: string;
+  score?: number;
+  scoreReasons?: string[];
+  qualityWarnings?: string[];
+  selectedResolution?: { width: number; height: number };
 };
 
 export type MediaSelectionMemory = {
@@ -122,6 +126,10 @@ function stockAssetToSelectedMediaAsset(
     attribution: asset.attribution,
     safeZone: request.safeZone,
     compositionNeed: request.compositionNeed,
+    score: asset.score,
+    scoreReasons: asset.scoreReasons,
+    qualityWarnings: asset.qualityWarnings,
+    selectedResolution: asset.selectedResolution,
   };
 }
 

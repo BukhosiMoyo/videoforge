@@ -21,6 +21,8 @@ import type { BeatPlan, VisualBeat } from "./beatPlans.js";
 import type { BeatCopy, BeatCopyPlan } from "./beatCopy.js";
 import { createOutroPlan, type BrandIdentity, type OutroMetadata, type OutroPlan } from "./brandIdentity.js";
 import { elapsedMs, getOrCreateSceneTiming, nowMs, writeRenderTimingMetadata, type RenderTimingMetadata } from "./renderTimings.js";
+import { EphemeralMediaServer } from "./ephemeralMediaServer.js";
+import type { BackgroundMusicPlan } from "./backgroundMusic.js";
 
 const execAsync = promisify(execCb);
 
@@ -60,7 +62,7 @@ export interface RenderOptions {
   voiceId: string;
   voiceSpeed: number;
   format: "16:9" | "9:16" | "1:1";
-  quality: "draft" | "high";
+  quality: "preview" | "draft" | "high";
   presenterId?: number | null;
   presenterImagePath?: string | null;
   projectName?: string;
@@ -75,6 +77,7 @@ export interface RenderOptions {
   beatPlans?: BeatPlan[];
   beatCopyPlans?: BeatCopyPlan[];
   timings?: RenderTimingMetadata;
+  backgroundMusic?: BackgroundMusicPlan;
   onProgress?: (progress: number, stage: string, message: string) => void;
 }
 
@@ -107,6 +110,22 @@ export interface ScenePreviewResult {
     localPath: string;
     posterPath?: string;
   } | null;
+}
+
+async function pMap<T, R>(items: T[], concurrency: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let currentIndex = 0;
+  
+  const worker = async () => {
+    while (currentIndex < items.length) {
+      const index = currentIndex++;
+      results[index] = await fn(items[index], index);
+    }
+  };
+  
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
 }
 
 type MediaUsageScene = {
@@ -477,7 +496,8 @@ async function renderHTMLPreviewFrame(
 async function assembleVideo(
   segmentPaths: string[],
   outputPath: string,
-  _format: "16:9" | "9:16" | "1:1"
+  _format: "16:9" | "9:16" | "1:1",
+  backgroundMusic?: BackgroundMusicPlan
 ): Promise<number> {
   const concatDir = path.join(TEMP_DIR, `concat_${Date.now()}`);
   await fs.mkdir(concatDir, { recursive: true });
@@ -487,11 +507,52 @@ async function assembleVideo(
   await fs.writeFile(concatListPath, concatContent);
 
   const start = nowMs();
-  await execAsync(
-    `ffmpeg -y -f concat -safe 0 -i "${concatListPath}" -c copy "${outputPath}"`
-  );
-  const finalConcatMs = elapsedMs(start);
+  
+  if (!backgroundMusic) {
+    await execAsync(
+      `ffmpeg -y -f concat -safe 0 -i "${concatListPath}" -c copy "${outputPath}"`
+    );
+  } else {
+    // 1. Concat without music first into a temporary file
+    const tempVideoPath = path.join(concatDir, "temp_assembled.mp4");
+    await execAsync(
+      `ffmpeg -y -f concat -safe 0 -i "${concatListPath}" -c copy "${tempVideoPath}"`
+    );
 
+    // 2. Mix in the background music
+    try {
+      // Get exact duration of the concatenated video to set fade out
+      const probeResult = await execAsync(`ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${tempVideoPath}"`);
+      const durationStr = typeof probeResult === 'object' && 'stdout' in probeResult ? probeResult.stdout : (probeResult as any).toString();
+      const videoDuration = parseFloat(durationStr);
+      
+      const { volume, fadeInSeconds, fadeOutSeconds } = backgroundMusic;
+      const localPath = backgroundMusic.track.localPath;
+      
+      // Safety check: if video duration couldn't be parsed, fallback
+      if (isNaN(videoDuration) || videoDuration <= 0) {
+        throw new Error("Could not parse video duration from ffprobe");
+      }
+
+      const fadeOutStart = Math.max(0, videoDuration - fadeOutSeconds);
+
+      // amix filter:
+      // [0:a] is narration (volume 1.0)
+      // [1:a] is looped background music (ducked volume, faded in/out)
+      // duration=first ensures the music stops when the video ends.
+      const filterComplex = `[1:a]volume=${volume},afade=t=in:st=0:d=${fadeInSeconds},afade=t=out:st=${fadeOutStart}:d=${fadeOutSeconds}[a1];[0:a]volume=1.0[a0];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[a]`;
+
+      await execAsync(
+        `ffmpeg -y -i "${tempVideoPath}" -stream_loop -1 -i "${localPath}" -filter_complex "${filterComplex}" -map 0:v -map "[a]" -c:v copy -c:a aac "${outputPath}"`
+      );
+    } catch (err) {
+      console.warn("[assembleVideo] Failed to mix background music, falling back to original narration.", err);
+      // Fallback to simple copy
+      await execAsync(`cp "${tempVideoPath}" "${outputPath}"`);
+    }
+  }
+
+  const finalConcatMs = elapsedMs(start);
   await fs.rm(concatDir, { recursive: true, force: true });
   return finalConcatMs;
 }
@@ -531,9 +592,11 @@ function generateOutroHTML(
   const primary = brandIdentity?.primaryColor || brandPrimary || "#6366f1";
   const secondary = brandIdentity?.secondaryColor || brandSecondary || "#f59e0b";
   const background = brandIdentity?.backgroundColor || brandBackground || "#05070c";
-  const pad = Math.round(width * (format === "9:16" ? 0.085 : 0.075));
-  const headlineSize = Math.round(width * (format === "9:16" ? 0.065 : 0.05));
-  const small = Math.round(width * (format === "9:16" ? 0.026 : 0.016));
+  const isPortrait = format === "9:16";
+  const isSquare = format === "1:1";
+  const pad = Math.round(width * (isPortrait ? 0.085 : isSquare ? 0.08 : 0.075));
+  const headlineSize = Math.round(width * (isPortrait ? 0.08 : isSquare ? 0.065 : 0.05));
+  const small = Math.round(width * (isPortrait ? 0.03 : isSquare ? 0.02 : 0.016));
   const logoUrl = resolveRenderableAssetUrl(outro.logoUrl);
   const brandName = escapeHtml(outro.brandName);
   const ctaText = escapeHtml(outro.ctaText);
@@ -556,11 +619,11 @@ function generateOutroHTML(
   .outro { position:relative; width:100%; height:100%; overflow:hidden; isolation:isolate; display:grid; place-items:center; padding:${pad}px; background:linear-gradient(135deg,${background} 0%,#0b1020 58%,#05070c 100%); }
   .outro:before { content:""; position:absolute; inset:-15%; z-index:0; background:radial-gradient(circle at 22% 22%, ${primary}55 0, transparent 24%), radial-gradient(circle at 82% 74%, ${secondary}44 0, transparent 24%); filter:blur(18px); opacity:.9; animation:atmosphere var(--duration) ease-in-out both; }
   .outro:after { content:""; position:absolute; inset:${Math.round(width * 0.025)}px; z-index:1; border:1px solid rgba(255,255,255,.12); border-radius:${Math.round(width * 0.024)}px; pointer-events:none; }
-  .content { position:relative; z-index:2; width:100%; max-width:${Math.round(width * (format === "9:16" ? 0.78 : 0.7))}px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:${Math.round(height * 0.035)}px; animation:contentIn .7s ease both; }
-  .logo { max-width:${Math.round(width * (format === "9:16" ? 0.34 : 0.18))}px; max-height:${Math.round(height * 0.16)}px; object-fit:contain; filter:drop-shadow(0 18px 54px rgba(0,0,0,.45)); }
-  .brand-lockup { font-size:${Math.round(width * (format === "9:16" ? 0.052 : 0.038))}px; line-height:1; font-weight:950; letter-spacing:0; }
-  h1 { font-size:${headlineSize}px; line-height:1.02; font-weight:950; max-width:${Math.round(width * (format === "9:16" ? 0.76 : 0.6))}px; text-wrap:balance; }
-  .cta { display:inline-flex; align-items:center; justify-content:center; min-height:${Math.round(height * 0.06)}px; padding:0 ${Math.round(width * 0.03)}px; border-radius:999px; background:linear-gradient(135deg,var(--primary),var(--secondary)); color:#fff; font-size:${small}px; font-weight:900; box-shadow:0 22px 70px ${primary}55; }
+  .content { position:relative; z-index:2; width:100%; max-width:${Math.round(width * (isPortrait ? 0.85 : isSquare ? 0.78 : 0.7))}px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:${Math.round(height * 0.035)}px; animation:contentIn .7s ease both; }
+  .logo { max-width:${Math.round(width * (isPortrait ? 0.45 : isSquare ? 0.28 : 0.18))}px; max-height:${Math.round(height * 0.16)}px; object-fit:contain; filter:drop-shadow(0 18px 54px rgba(0,0,0,.45)); }
+  .brand-lockup { font-size:${Math.round(width * (isPortrait ? 0.08 : isSquare ? 0.05 : 0.038))}px; line-height:1; font-weight:950; letter-spacing:0; }
+  h1 { font-size:${headlineSize}px; line-height:1.02; font-weight:950; max-width:${Math.round(width * (isPortrait ? 0.85 : isSquare ? 0.75 : 0.6))}px; text-wrap:balance; }
+  .cta { display:inline-flex; align-items:center; justify-content:center; min-height:${Math.round(height * 0.06)}px; padding:0 ${Math.round(width * (isPortrait ? 0.06 : 0.03))}px; border-radius:999px; background:linear-gradient(135deg,var(--primary),var(--secondary)); color:#fff; font-size:${small}px; font-weight:900; box-shadow:0 22px 70px ${primary}55; }
   .website { font-size:${small}px; color:rgba(226,232,240,.9); font-weight:750; }
   .socials { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:${Math.round(width * 0.014)}px; color:rgba(226,232,240,.72); font-size:${Math.round(small * .78)}px; font-weight:750; }
   .socials span { width:5px; height:5px; border-radius:50%; background:rgba(255,255,255,.36); display:inline-block; }
@@ -687,7 +750,8 @@ function generateMediaSceneHTML(
   media: StockMediaAsset,
   brandPrimary?: string,
   brandSecondary?: string,
-  projectName?: string
+  projectName?: string,
+  mediaBaseUrl?: string
 ): string {
   const dimensions = {
     "16:9": { width: 1920, height: 1080 },
@@ -699,8 +763,17 @@ function generateMediaSceneHTML(
   const secondary = brandSecondary || "#f59e0b";
   const title = escapeHtml(scene.title);
   const proj = escapeHtml(projectName || "VideoForge");
-  const source = media.renderUri ?? pathToFileURL(media.posterPath ?? media.localPath).href;
-  const mediaTag = `<img class="bg-media" src="${source}" alt="" />`;
+  
+  const isVideo = media.type === "video" && mediaBaseUrl;
+  let source = media.renderUri ?? pathToFileURL(media.posterPath ?? media.localPath).href;
+  if (isVideo && media.localPath) {
+    const relPath = path.relative(OUTPUT_DIR, media.localPath).split(path.sep).join("/");
+    source = `${mediaBaseUrl}/${relPath}`;
+  }
+
+  const mediaTag = isVideo 
+    ? `<video class="bg-media" src="${source}" autoplay loop muted playsinline></video>` 
+    : `<img class="bg-media" src="${source}" alt="" />`;
   const headlineSize = Math.round(width * (format === "9:16" ? 0.06 : 0.044));
   const small = Math.round(width * 0.011);
   const pad = Math.round(width * 0.055);
@@ -949,7 +1022,8 @@ function generateBeatAwareSceneHTML(
   media: StockMediaAsset | null,
   brandPrimary?: string,
   brandSecondary?: string,
-  projectName?: string
+  projectName?: string,
+  mediaBaseUrl?: string
 ): { html: string; metadata: BeatRenderingSceneMetadata } {
   const dimensions = {
     "16:9": { width: 1920, height: 1080 },
@@ -961,11 +1035,24 @@ function generateBeatAwareSceneHTML(
   const secondary = brandSecondary || "#f59e0b";
   const title = escapeHtml(scene.title);
   const proj = escapeHtml(projectName || "VideoForge");
-  const source = media ? media.renderUri ?? pathToFileURL(media.posterPath ?? media.localPath).href : "";
-  const mediaTag = media ? `<img class="media-visual" src="${source}" alt="" />` : `<div class="media-visual bg-abstract"></div>`;
-  const headlineSize = Math.round(width * (format === "9:16" ? 0.05 : 0.036));
-  const small = Math.round(width * 0.011);
-  const pad = Math.round(width * 0.055);
+
+  const isVideo = media?.type === "video" && mediaBaseUrl;
+  let source = media ? media.renderUri ?? pathToFileURL(media.posterPath ?? media.localPath).href : "";
+  if (isVideo && media && media.localPath) {
+    const relPath = path.relative(OUTPUT_DIR, media.localPath).split(path.sep).join("/");
+    source = `${mediaBaseUrl}/${relPath}`;
+  }
+
+  const mediaTag = media 
+    ? (isVideo 
+      ? `<video class="media-visual" src="${source}" autoplay loop muted playsinline></video>` 
+      : `<img class="media-visual" src="${source}" alt="" />`) 
+    : `<div class="media-visual bg-abstract"></div>`;
+  const isPortrait = format === "9:16";
+  const isSquare = format === "1:1";
+  const headlineSize = Math.round(isPortrait ? width * 0.08 : isSquare ? width * 0.06 : width * 0.036);
+  const small = Math.round(isPortrait ? width * 0.024 : isSquare ? width * 0.016 : width * 0.011);
+  const pad = Math.round(width * (isPortrait ? 0.08 : 0.055));
   const layoutMode = chooseBeatLayoutMode(beatPlan, sceneIndex);
   const beatLayers = renderBeatLayers(beatPlan, sceneIndex, beatCopyPlan);
   const duration = Math.max(5, scene.durationSeconds || 6);
@@ -1022,13 +1109,32 @@ function generateBeatAwareSceneHTML(
   .footer { position:absolute; z-index:7; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.035)}px; display:flex; justify-content:space-between; align-items:center; color:rgba(226,232,240,.78); font-size:${small}px; text-shadow:0 10px 28px rgba(0,0,0,.7); }
   .bar { width:${Math.round(width * 0.22)}px; height:4px; background:rgba(255,255,255,.14); border-radius:99px; overflow:hidden; }
   .bar span { display:block; height:100%; width:${((sceneIndex + 1) / totalScenes) * 100}%; background:linear-gradient(90deg,${primary},${secondary}); }
+
+  /* Format Overrides for Portrait (9:16) */
+  .format-9-16 .media-panel:not(.full-soft) { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.12)}px; height:${Math.round(height * 0.42)}px; bottom:auto; border-radius:${Math.round(width * 0.04)}px; }
+  .format-9-16 .media-panel.card-focus { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.12)}px; height:${Math.round(height * 0.42)}px; }
+  .format-9-16 .content, .format-9-16.layout-image-card-focus .content, .format-9-16.layout-clean-stat-card .content, .format-9-16.layout-comment-focus .content, .format-9-16.layout-cta-focus .content { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.56)}px; bottom:${Math.round(height * 0.12)}px; align-items:center; text-align:center; }
+  .format-9-16 .beat-copy-block { width:auto; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.18)}px; text-align:center; border-radius:${Math.round(width * 0.03)}px; padding:${Math.round(width * 0.04)}px; }
+  .format-9-16 .beat-copy-block strong { font-size:${Math.round(width * 0.05)}px; }
+  .format-9-16 .beat-support, .format-9-16.layout-clean-stat-card .beat-support, .format-9-16.layout-comment-focus .beat-support, .format-9-16.layout-cta-focus .beat-support { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.6)}px; text-align:center; border-radius:${Math.round(width * 0.03)}px; padding:${Math.round(width * 0.04)}px; }
+  .format-9-16 .beat-support strong { font-size:${Math.round(width * 0.04)}px; }
+  .format-9-16 .beat-support span, .format-9-16 .beat-support em { font-size:${Math.round(width * 0.026)}px; }
+  .format-9-16 .footer { left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.04)}px; font-size:${Math.round(small * 1.2)}px; }
+
+  /* Format Overrides for Square (1:1) */
+  .format-1-1 .media-panel:not(.full-soft) { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.1)}px; height:${Math.round(height * 0.42)}px; bottom:auto; border-radius:${Math.round(width * 0.025)}px; }
+  .format-1-1 .media-panel.card-focus { width:auto; left:${pad * 2}px; right:${pad * 2}px; top:${Math.round(height * 0.1)}px; height:${Math.round(height * 0.42)}px; }
+  .format-1-1 .content, .format-1-1.layout-image-card-focus .content, .format-1-1.layout-clean-stat-card .content, .format-1-1.layout-comment-focus .content, .format-1-1.layout-cta-focus .content { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.54)}px; bottom:${Math.round(height * 0.1)}px; align-items:center; text-align:center; }
+  .format-1-1 .beat-copy-block { width:auto; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.14)}px; text-align:center; }
+  .format-1-1 .beat-support, .format-1-1.layout-clean-stat-card .beat-support, .format-1-1.layout-comment-focus .beat-support, .format-1-1.layout-cta-focus .beat-support { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.55)}px; text-align:center; }
+
   @keyframes mediaShift { 0% { transform:scale(1.03) translate3d(0,0,0); } 100% { transform:scale(1.08) translate3d(-1%,.6%,0); } }
   @keyframes copyIn { from { opacity:0; transform:translateY(24px); } to { opacity:1; transform:translateY(0); } }
   @keyframes beatPhase { 0% { opacity:0; transform:translateY(24px) scale(.985); } 14% { opacity:1; transform:translateY(0) scale(1); } 74% { opacity:1; transform:translateY(0) scale(1); } 100% { opacity:0; transform:translateY(-18px) scale(.985); } }
   @keyframes barPulse { from { transform:scaleY(.72); opacity:.75; } to { transform:scaleY(1); opacity:1; } }
 </style></head>
 <body>
-  <main class="scene layout-${layoutMode} ${layoutMode}">
+  <main class="scene layout-${layoutMode} ${layoutMode} format-${format.replace(':', '-')}">
     <div class="media-panel ${imagePanelClass} ${layoutMode === "image-card-focus" ? "card-focus" : ""}">${mediaTag}</div>
     <div class="beat-layer" aria-hidden="true">${beatLayers.html}</div>
     <section class="content ${copyPanelClass}">
@@ -1067,10 +1173,11 @@ function generateFallbackSceneHTML(
   brandPrimary?: string,
   brandSecondary?: string,
   projectName?: string,
-  media?: StockMediaAsset | null
+  media?: StockMediaAsset | null,
+  mediaBaseUrl?: string
 ): string {
   if (media) {
-    return generateMediaSceneHTML(scene, sceneIndex, totalScenes, format, media, brandPrimary, brandSecondary, projectName);
+    return generateMediaSceneHTML(scene, sceneIndex, totalScenes, format, media, brandPrimary, brandSecondary, projectName, mediaBaseUrl);
   }
 
   const dimensions = {
@@ -1087,11 +1194,13 @@ function generateFallbackSceneHTML(
   const narration = escapeHtml(scene.narration.slice(0, 220));
   const visualNotes = escapeHtml((scene.visualNotes || "Connected systems, moving data, and measurable outcomes").slice(0, 130));
   const proj = escapeHtml(projectName || "");
-  const large = Math.round(width * (isTitle ? 0.056 : 0.044));
-  const body = Math.round(width * 0.021);
-  const small = Math.round(width * 0.012);
-  const padX = Math.round(width * 0.06);
-  const padY = Math.round(height * 0.07);
+  const isPortrait = format === "9:16";
+  const isSquare = format === "1:1";
+  const large = Math.round(isPortrait ? width * 0.09 : isSquare ? width * 0.066 : width * (isTitle ? 0.056 : 0.044));
+  const body = Math.round(isPortrait ? width * 0.04 : isSquare ? width * 0.03 : width * 0.021);
+  const small = Math.round(isPortrait ? width * 0.024 : isSquare ? width * 0.018 : width * 0.012);
+  const padX = Math.round(width * (isPortrait ? 0.08 : 0.06));
+  const padY = Math.round(height * (isPortrait ? 0.12 : 0.07));
   const visual = renderStableVisual(template, width, height, primary, secondary);
 
   return `<!DOCTYPE html>
@@ -1200,8 +1309,47 @@ function generateFallbackSceneHTML(
   @keyframes barRise { from { height:8%; } to { height:var(--h); } }
   @keyframes pulseArrow { 0%,100% { transform:translateX(-8px); opacity:.55; } 50% { transform:translateX(8px); opacity:1; } }
   @keyframes targetPulse { 0%,100% { transform:scale(.96); opacity:.55; } 50% { transform:scale(1.04); opacity:1; } }
+
+  /* Format Overrides for Portrait (9:16) */
+  .format-9-16 .stage { grid-template-columns:1fr; grid-template-rows:1fr 1.2fr; align-items:start; padding-top:${padY}px; gap:${Math.round(height * 0.04)}px; }
+  .format-9-16 .copy { max-width:100%; text-align:center; order:1 !important; }
+  .format-9-16 .narration { max-width:100%; margin:0 auto; }
+  .format-9-16 .note { max-width:90%; margin: ${Math.round(height * 0.028)}px auto 0 auto; display:flex; justify-content:center; }
+  .format-9-16 .visual { height:100%; width:100%; min-height:${Math.round(height * 0.4)}px; order:2 !important; }
+  .format-9-16 .footer { left:${padX}px; right:${padX}px; bottom:${Math.round(height * 0.04)}px; font-size:${Math.round(small * 1.2)}px; }
+  .format-9-16 .hc1 { left:2%; top:5%; width:${Math.round(width * 0.28)}px; } .format-9-16 .hc2 { right:2%; top:15%; width:${Math.round(width * 0.28)}px; } .format-9-16 .hc3 { left:18%; bottom:10%; width:${Math.round(width * 0.28)}px; }
+  .format-9-16 .milestone { left:${Math.round(width * 0.2)}px; width:${Math.round(width * 0.6)}px; }
+  .format-9-16 .timeline-line { left:${Math.round(width * 0.15)}px; }
+  .format-9-16 .metrics-viz { grid-template-columns:1fr; grid-template-rows:auto 1fr; gap:${Math.round(height * 0.02)}px; align-items:center; }
+  .format-9-16 .metric-big { font-size:${Math.round(width * 0.2)}px; text-align:center; }
+  .format-9-16 .bars { height:${Math.round(height * 0.35)}px; }
+  .format-9-16 .side b { font-size:${Math.round(width * 0.06)}px; }
+  .format-9-16 .flow-node { width:${Math.round(width * 0.18)}px; min-height:${Math.round(height * 0.1)}px; }
+  .format-9-16 .flow-node:after { width:${Math.round(width * 0.02)}px; right:${Math.round(width * -0.015)}px; }
+  .format-9-16 .core { width:${Math.round(width * 0.2)}px; height:${Math.round(width * 0.2)}px; font-size:${Math.round(width * 0.03)}px; }
+  .format-9-16 .net-node { width:${Math.round(width * 0.15)}px; height:${Math.round(width * 0.15)}px; }
+  .format-9-16 .cta-card { width:${Math.round(width * 0.35)}px; }
+  .format-9-16 .cta-button { font-size:${Math.round(width * 0.045)}px; }
+
+  /* Format Overrides for Square (1:1) */
+  .format-1-1 .stage { grid-template-columns:1fr; grid-template-rows:0.8fr 1.2fr; align-items:start; padding-top:${padY}px; gap:${Math.round(height * 0.04)}px; }
+  .format-1-1 .copy { max-width:100%; text-align:center; order:1 !important; }
+  .format-1-1 .narration { max-width:100%; margin:0 auto; }
+  .format-1-1 .note { max-width:80%; margin: ${Math.round(height * 0.028)}px auto 0 auto; display:flex; justify-content:center; }
+  .format-1-1 .visual { height:100%; width:100%; min-height:${Math.round(height * 0.4)}px; order:2 !important; }
+  .format-1-1 .hc1 { width:${Math.round(width * 0.22)}px; } .format-1-1 .hc2 { width:${Math.round(width * 0.22)}px; } .format-1-1 .hc3 { width:${Math.round(width * 0.22)}px; }
+  .format-1-1 .milestone { left:${Math.round(width * 0.2)}px; width:${Math.round(width * 0.6)}px; }
+  .format-1-1 .timeline-line { left:${Math.round(width * 0.15)}px; }
+  .format-1-1 .metrics-viz { grid-template-columns:1fr; grid-template-rows:auto 1fr; gap:${Math.round(height * 0.02)}px; align-items:center; }
+  .format-1-1 .metric-big { font-size:${Math.round(width * 0.16)}px; text-align:center; }
+  .format-1-1 .bars { height:${Math.round(height * 0.35)}px; }
+  .format-1-1 .side b { font-size:${Math.round(width * 0.045)}px; }
+  .format-1-1 .core { width:${Math.round(width * 0.16)}px; height:${Math.round(width * 0.16)}px; font-size:${Math.round(width * 0.025)}px; }
+  .format-1-1 .net-node { width:${Math.round(width * 0.12)}px; height:${Math.round(width * 0.12)}px; }
+  .format-1-1 .cta-card { width:${Math.round(width * 0.25)}px; }
+  .format-1-1 .cta-button { font-size:${Math.round(width * 0.035)}px; }
 </style></head>
-<body>
+<body class="format-${format.replace(':', '-')}">
   <div class="stage">
     <section class="copy">
       <h1 class="title">${title}</h1>
@@ -1249,37 +1397,50 @@ export async function renderScenePreviewFrames(options: ScenePreviewOptions): Pr
     }
   }
 
+  const mediaServer = new EphemeralMediaServer(OUTPUT_DIR);
+  let mediaBaseUrl = "";
+  try {
+    mediaBaseUrl = await mediaServer.start();
+  } catch (err) {
+    console.warn("[VideoRenderer] Failed to start EphemeralMediaServer for preview frames:", err);
+  }
+
   const results: ScenePreviewResult[] = [];
-  for (let i = 0; i < options.scenes.length; i++) {
-    const scene = options.scenes[i];
-    const media = mediaAssets[i] ?? null;
-    const html = generateFallbackSceneHTML(
-      scene,
-      i,
-      options.scenes.length,
-      options.format,
-      options.brandPrimary,
-      options.brandSecondary,
-      options.projectName,
-      media
-    );
-    const outputPath = path.join(options.outputDir, `scene_${String(i + 1).padStart(2, "0")}.png`);
-    options.onProgress?.(`Rendering preview frame ${i + 1}/${options.scenes.length}: ${scene.title}`);
-    await renderHTMLPreviewFrame(html, outputPath, width, height);
-    results.push({
-      sceneId: scene.id,
-      sceneIndex: i,
-      title: scene.title,
-      path: outputPath,
-      media: media ? {
-        provider: media.provider,
-        type: media.type,
-        query: media.query,
-        attribution: media.attribution,
-        localPath: media.localPath,
-        posterPath: media.posterPath,
-      } : null,
-    });
+  try {
+    for (let i = 0; i < options.scenes.length; i++) {
+      const scene = options.scenes[i];
+      const media = mediaAssets[i] ?? null;
+      const html = generateFallbackSceneHTML(
+        scene,
+        i,
+        options.scenes.length,
+        options.format,
+        options.brandPrimary,
+        options.brandSecondary,
+        options.projectName,
+        media,
+        mediaBaseUrl
+      );
+      const outputPath = path.join(options.outputDir, `scene_${String(i + 1).padStart(2, "0")}.png`);
+      options.onProgress?.(`Rendering preview frame ${i + 1}/${options.scenes.length}: ${scene.title}`);
+      await renderHTMLPreviewFrame(html, outputPath, width, height);
+      results.push({
+        sceneId: scene.id,
+        sceneIndex: i,
+        title: scene.title,
+        path: outputPath,
+        media: media ? {
+          provider: media.provider,
+          type: media.type,
+          query: media.query,
+          attribution: media.attribution,
+          localPath: media.localPath,
+          posterPath: media.posterPath,
+        } : null,
+      });
+    }
+  } finally {
+    await mediaServer.stop();
   }
 
   return results;
@@ -1324,9 +1485,11 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     "1:1": { width: 1080, height: 1080 },
   };
   const { width, height } = dimensions[format];
+  const fps = options.quality === "preview" ? 2 : options.quality === "draft" ? 12 : 24;
+
   if (timings) {
     timings.renderConfig = {
-      fps: 24,
+      fps,
       format,
       width,
       height,
@@ -1344,9 +1507,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
   // ── Step 1: Generate TTS audio for all scenes ─────────────────────────────
   onProgress?.(5, "synthesizing_voice", "Generating voiceover audio for all scenes...");
 
-  const audioFiles: Array<{ path: string; duration: number }> = [];
-  for (let i = 0; i < scenes.length; i++) {
-    const scene = scenes[i];
+  const audioFiles = await pMap(scenes, 5, async (scene, i) => {
     const progressPct = Math.round((i / scenes.length) * 30) + 5; // 5-35%
     onProgress?.(
       progressPct,
@@ -1365,8 +1526,8 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       sceneTiming.durationSeconds = duration;
       timings.ttsMs += ttsMs;
     }
-    audioFiles.push({ path: audioPath, duration });
-  }
+    return { path: audioPath, duration };
+  });
 
   // ── Step 2: Generate stable animated HTML scenes ──────────────────────────
   onProgress?.(35, "rendering_scenes", "Generating animated visual scenes...");
@@ -1389,8 +1550,8 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     scenes: [],
   };
   if (ENV.pexelsApiKey || ENV.unsplashAccessKey) {
-    for (let i = 0; i < scenes.length; i++) {
-      const scene = scenes[i];
+    resetStockMediaTiming();
+    const stockResults = await pMap(scenes, 5, async (scene, i) => {
       onProgress?.(
         Math.min(39, 35 + i),
         "rendering_scenes",
@@ -1398,7 +1559,6 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       );
       let media: StockMediaAsset | null = null;
       let usage: MediaUsageScene | null = null;
-      resetStockMediaTiming();
       const mediaStart = nowMs();
 
       if (ENV.useMediaSelectionPlan) {
@@ -1430,11 +1590,11 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
 
       if (!media) {
         media = await resolveSceneStockMedia({
-        title: scene.title,
-        narration: scene.narration,
-        visualNotes: scene.visualNotes,
-        sceneIndex: i,
-        format,
+          title: scene.title,
+          narration: scene.narration,
+          visualNotes: scene.visualNotes,
+          sceneIndex: i,
+          format,
         }).catch((err) => {
           console.warn(`[stockMedia] Scene ${i + 1} lookup failed:`, err);
           return null;
@@ -1453,24 +1613,34 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       }
 
       const mediaMs = elapsedMs(mediaStart);
-      const stockTiming = getStockMediaTiming();
+      return {
+        media,
+        usage: usage ?? {
+          sceneId: scene.id,
+          usedSource: "fallback_no_media",
+          needId: null,
+          provider: null,
+          providerId: null,
+          query: null,
+          fallbackReason: ENV.useMediaSelectionPlan ? "No selected media asset or resolver media was available." : "Existing resolver returned no media.",
+        },
+        mediaMs,
+      };
+    });
+
+    const stockTiming = getStockMediaTiming();
+    if (timings) timings.posterFrameExtractionMs += stockTiming.posterFrameExtractionMs;
+
+    for (let i = 0; i < scenes.length; i++) {
+      const scene = scenes[i];
+      const result = stockResults[i];
+      mediaAssets.push(result.media);
+      mediaUsage.scenes.push(result.usage);
       if (timings) {
         const sceneTiming = getOrCreateSceneTiming(timings, scene.id);
-        sceneTiming.mediaMs += mediaMs;
-        sceneTiming.posterFrameExtractionMs += stockTiming.posterFrameExtractionMs;
-        timings.mediaMs += mediaMs;
-        timings.posterFrameExtractionMs += stockTiming.posterFrameExtractionMs;
+        sceneTiming.mediaMs += result.mediaMs;
+        timings.mediaMs += result.mediaMs;
       }
-      mediaUsage.scenes.push(usage ?? {
-        sceneId: scene.id,
-        usedSource: "fallback_no_media",
-        needId: null,
-        provider: null,
-        providerId: null,
-        query: null,
-        fallbackReason: ENV.useMediaSelectionPlan ? "No selected media asset or resolver media was available." : "Existing resolver returned no media.",
-      });
-      mediaAssets.push(media);
     }
   } else {
     for (const scene of scenes) {
@@ -1502,40 +1672,73 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     scenes: [],
   };
 
+  const mediaServer = new EphemeralMediaServer(OUTPUT_DIR);
+  let mediaBaseUrl = "";
+  try {
+    mediaBaseUrl = await mediaServer.start();
+  } catch (err) {
+    console.warn("[VideoRenderer] Failed to start EphemeralMediaServer, falling back to static images:", err);
+  }
+
   let htmlSlides: string[];
   const htmlGenerationStart = nowMs();
-  if (process.env.VIDEOFORGE_AI_HTML === "1") {
-    try {
-    htmlSlides = await generateAllSceneHtml({
-      scenes: sceneInputs,
-      theme: theme || "auto",
-      brandColors,
-      projectName: projectName || "VideoForge",
-      videoTitle: videoTitle || scenes[0]?.title || "Untitled Video",
-      websiteUrl,
-      canvasWidth: width,
-      canvasHeight: height,
-    });
-    console.log(`[VideoRenderer] Generated ${htmlSlides.length} AI HTML slides`);
-    if (ENV.useBeatRendering) {
-      for (const scene of scenes) {
-        beatRenderingMetadata.scenes.push({
-          sceneId: scene.id,
-          usedBeatRendering: false,
-          beatCount: 0,
-          overlaysGenerated: 0,
-          overlayTypes: [],
-          fallbackReason: "AI HTML renderer path does not consume BeatPlans.",
+  
+  try {
+    if (process.env.VIDEOFORGE_AI_HTML === "1") {
+      try {
+      htmlSlides = await generateAllSceneHtml({
+        scenes: sceneInputs,
+        theme: theme || "auto",
+        brandColors,
+        projectName: projectName || "VideoForge",
+        videoTitle: videoTitle || scenes[0]?.title || "Untitled Video",
+        websiteUrl,
+        canvasWidth: width,
+        canvasHeight: height,
+      });
+      console.log(`[VideoRenderer] Generated ${htmlSlides.length} AI HTML slides`);
+      if (ENV.useBeatRendering) {
+        for (const scene of scenes) {
+          beatRenderingMetadata.scenes.push({
+            sceneId: scene.id,
+            usedBeatRendering: false,
+            beatCount: 0,
+            overlaysGenerated: 0,
+            overlayTypes: [],
+            fallbackReason: "AI HTML renderer path does not consume BeatPlans.",
+          });
+        }
+      }
+      } catch (err) {
+        console.error("[VideoRenderer] AI slide generation failed, using stable renderer:", err);
+        htmlSlides = scenes.map((scene, i) => {
+          const beatPlan = ENV.useBeatRendering ? findBeatPlanForScene(scene, beatPlans) : null;
+          const beatCopyPlan = ENV.useBeatRendering ? findBeatCopyPlanForScene(scene, beatCopyPlans) : null;
+          if (ENV.useBeatRendering && beatPlan) {
+            const rendered = generateBeatAwareSceneHTML(scene, i, scenes.length, format, beatPlan, beatCopyPlan, mediaAssets[i], brandPrimary, brandSecondary, projectName, mediaBaseUrl);
+            beatRenderingMetadata.scenesUsed += 1;
+            beatRenderingMetadata.scenes.push(rendered.metadata);
+            return rendered.html;
+          }
+          if (ENV.useBeatRendering) {
+            beatRenderingMetadata.scenes.push({
+              sceneId: scene.id,
+              usedBeatRendering: false,
+              beatCount: 0,
+              overlaysGenerated: 0,
+              overlayTypes: [],
+              fallbackReason: "No BeatPlan was available for this scene.",
+            });
+          }
+          return generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i], mediaBaseUrl);
         });
       }
-    }
-    } catch (err) {
-      console.error("[VideoRenderer] AI slide generation failed, using stable renderer:", err);
+    } else {
       htmlSlides = scenes.map((scene, i) => {
         const beatPlan = ENV.useBeatRendering ? findBeatPlanForScene(scene, beatPlans) : null;
         const beatCopyPlan = ENV.useBeatRendering ? findBeatCopyPlanForScene(scene, beatCopyPlans) : null;
         if (ENV.useBeatRendering && beatPlan) {
-          const rendered = generateBeatAwareSceneHTML(scene, i, scenes.length, format, beatPlan, beatCopyPlan, mediaAssets[i], brandPrimary, brandSecondary, projectName);
+          const rendered = generateBeatAwareSceneHTML(scene, i, scenes.length, format, beatPlan, beatCopyPlan, mediaAssets[i], brandPrimary, brandSecondary, projectName, mediaBaseUrl);
           beatRenderingMetadata.scenesUsed += 1;
           beatRenderingMetadata.scenes.push(rendered.metadata);
           return rendered.html;
@@ -1550,218 +1753,197 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
             fallbackReason: "No BeatPlan was available for this scene.",
           });
         }
-        return generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i]);
+        return generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i], mediaBaseUrl);
       });
     }
-  } else {
-    htmlSlides = scenes.map((scene, i) => {
-      const beatPlan = ENV.useBeatRendering ? findBeatPlanForScene(scene, beatPlans) : null;
-      const beatCopyPlan = ENV.useBeatRendering ? findBeatCopyPlanForScene(scene, beatCopyPlans) : null;
-      if (ENV.useBeatRendering && beatPlan) {
-        const rendered = generateBeatAwareSceneHTML(scene, i, scenes.length, format, beatPlan, beatCopyPlan, mediaAssets[i], brandPrimary, brandSecondary, projectName);
-        beatRenderingMetadata.scenesUsed += 1;
-        beatRenderingMetadata.scenes.push(rendered.metadata);
-        return rendered.html;
-      }
-      if (ENV.useBeatRendering) {
-        beatRenderingMetadata.scenes.push({
-          sceneId: scene.id,
-          usedBeatRendering: false,
-          beatCount: 0,
-          overlaysGenerated: 0,
-          overlayTypes: [],
-          fallbackReason: "No BeatPlan was available for this scene.",
-        });
-      }
-      return generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i]);
-    });
-  }
-  const htmlGenerationMs = elapsedMs(htmlGenerationStart);
-  if (timings) {
-    timings.htmlGenerationMs += htmlGenerationMs;
-    const perSceneHtmlMs = scenes.length ? Math.round(htmlGenerationMs / scenes.length) : 0;
-    for (const scene of scenes) {
-      getOrCreateSceneTiming(timings, scene.id).htmlGenerationMs += perSceneHtmlMs;
-    }
-  }
-
-  try {
-    const metadataStart = nowMs();
-    const outputPath = await writeBeatRenderingMetadata(jobId, beatRenderingMetadata);
-    if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
-    console.log(`[beatRendering] Job ${jobId} metadata written to ${outputPath}`);
-  } catch (err) {
-    console.warn(`[beatRendering] Job ${jobId} metadata skipped:`, err);
-  }
-
-  // ── Step 3: Screenshot each HTML slide ───────────────────────────────────
-  const fps = 24;
-  const segmentPaths: string[] = [];
-  let outroDuration = 0;
-
-  for (let i = 0; i < scenes.length; i++) {
-    const scene = scenes[i];
-    const progressPct = Math.round((i / scenes.length) * 35) + 40; // 40-75%
-    onProgress?.(
-      progressPct,
-      "rendering_scenes",
-      `Rendering animated scene ${i + 1}/${scenes.length}...`
-    );
-
-    const segmentPath = path.join(jobDir, `segment_${i.toString().padStart(3, "0")}.mp4`);
-    const html = htmlSlides[i] ?? generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i]);
-    const renderMetrics = await renderHTMLToVideoSegment(
-      html,
-      audioFiles[i].path,
-      segmentPath,
-      width,
-      height,
-      audioFiles[i].duration,
-      fps,
-      (frame, frameCount) => {
-        const sceneStart = 40 + (i / scenes.length) * 35;
-        const sceneSpan = 35 / scenes.length;
-        const progressPct = Math.min(79, Math.round(sceneStart + (frame / frameCount) * sceneSpan));
-        onProgress?.(
-          progressPct,
-          "rendering_scenes",
-          `Rendering scene ${i + 1}/${scenes.length} frame ${frame}/${frameCount}...`
-        );
-      }
-    );
+    const htmlGenerationMs = elapsedMs(htmlGenerationStart);
     if (timings) {
-      const sceneTiming = getOrCreateSceneTiming(timings, scene.id);
-      sceneTiming.frameCaptureMs += renderMetrics.frameCaptureMs;
-      sceneTiming.ffmpegMs += renderMetrics.ffmpegMs;
-      sceneTiming.screenshotCount += renderMetrics.screenshotCount;
-      timings.frameCaptureMs += renderMetrics.frameCaptureMs;
-      timings.ffmpegMs += renderMetrics.ffmpegMs;
-      timings.screenshotCount += renderMetrics.screenshotCount;
+      timings.htmlGenerationMs += htmlGenerationMs;
+      const perSceneHtmlMs = scenes.length ? Math.round(htmlGenerationMs / scenes.length) : 0;
+      for (const scene of scenes) {
+        getOrCreateSceneTiming(timings, scene.id).htmlGenerationMs += perSceneHtmlMs;
+      }
     }
 
-    segmentPaths.push(segmentPath);
-  }
-
-  const outroPlan = ENV.useBrandedOutro ? createOutroPlan(brandIdentity ?? {
-    brandName: projectName || "VideoForge",
-    websiteUrl,
-    primaryColor: brandPrimary,
-    secondaryColor: brandSecondary,
-    backgroundColor: brandBackground,
-  }) : null;
-
-  if (!ENV.useBrandedOutro) {
-    const metadataStart = nowMs();
-    await writeOutroMetadata(jobId, {
-      enabled: false,
-      logoUsed: false,
-      brandName: brandIdentity?.brandName || projectName || "VideoForge",
-      ctaText: brandIdentity?.ctaText || "",
-      website: brandIdentity?.websiteUrl || websiteUrl,
-      socialLinksCount: brandIdentity?.socialLinks?.length ?? 0,
-      duration: 0,
-      fallbackReason: "VIDEOFORGE_USE_BRANDED_OUTRO is not enabled.",
-    }).then(() => {
-      if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
-    }).catch(err => console.warn(`[outro] Job ${jobId} metadata skipped:`, err));
-  } else if (!outroPlan) {
-    const metadataStart = nowMs();
-    await writeOutroMetadata(jobId, {
-      enabled: true,
-      logoUsed: false,
-      brandName: "",
-      ctaText: "",
-      website: undefined,
-      socialLinksCount: 0,
-      duration: 0,
-      fallbackReason: "No brand identity was available for outro rendering.",
-    }).then(() => {
-      if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
-    }).catch(err => console.warn(`[outro] Job ${jobId} metadata skipped:`, err));
-  } else {
     try {
-      onProgress?.(79, "rendering_scenes", "Rendering branded outro...");
-      const outroPath = path.join(jobDir, `segment_${scenes.length.toString().padStart(3, "0")}_outro.mp4`);
-      const outroHtml = generateOutroHTML(outroPlan, format, brandIdentity, brandPrimary, brandSecondary, brandBackground);
-      const outroMetrics = await renderHTMLToSilentVideoSegment(
-        outroHtml,
-        outroPath,
+      const metadataStart = nowMs();
+      const outputPath = await writeBeatRenderingMetadata(jobId, beatRenderingMetadata);
+      if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
+      console.log(`[beatRendering] Job ${jobId} metadata written to ${outputPath}`);
+    } catch (err) {
+      console.warn(`[beatRendering] Job ${jobId} metadata skipped:`, err);
+    }
+
+    // ── Step 3: Screenshot each HTML slide ───────────────────────────────────
+    const segmentPaths: string[] = [];
+    let outroDuration = 0;
+
+    for (let i = 0; i < scenes.length; i++) {
+      const scene = scenes[i];
+      const progressPct = Math.round((i / scenes.length) * 35) + 40; // 40-75%
+      onProgress?.(
+        progressPct,
+        "rendering_scenes",
+        `Rendering animated scene ${i + 1}/${scenes.length}...`
+      );
+
+      const segmentPath = path.join(jobDir, `segment_${i.toString().padStart(3, "0")}.mp4`);
+      const html = htmlSlides[i] ?? generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i], mediaBaseUrl);
+      const renderMetrics = await renderHTMLToVideoSegment(
+        html,
+        audioFiles[i].path,
+        segmentPath,
         width,
         height,
-        outroPlan.durationSeconds,
-        fps
+        audioFiles[i].duration,
+        fps,
+        (frame, frameCount) => {
+          const sceneStart = 40 + (i / scenes.length) * 35;
+          const sceneSpan = 35 / scenes.length;
+          const progressPct = Math.min(79, Math.round(sceneStart + (frame / frameCount) * sceneSpan));
+          onProgress?.(
+            progressPct,
+            "rendering_scenes",
+            `Rendering scene ${i + 1}/${scenes.length} frame ${frame}/${frameCount}...`
+          );
+        }
       );
       if (timings) {
-        timings.frameCaptureMs += outroMetrics.frameCaptureMs;
-        timings.ffmpegMs += outroMetrics.ffmpegMs;
-        timings.screenshotCount += outroMetrics.screenshotCount;
-        timings.notes.push(`Branded outro added ${outroMetrics.screenshotCount} screenshots.`);
+        const sceneTiming = getOrCreateSceneTiming(timings, scene.id);
+        sceneTiming.frameCaptureMs += renderMetrics.frameCaptureMs;
+        sceneTiming.ffmpegMs += renderMetrics.ffmpegMs;
+        sceneTiming.screenshotCount += renderMetrics.screenshotCount;
+        timings.frameCaptureMs += renderMetrics.frameCaptureMs;
+        timings.ffmpegMs += renderMetrics.ffmpegMs;
+        timings.screenshotCount += renderMetrics.screenshotCount;
       }
-      segmentPaths.push(outroPath);
-      outroDuration = outroPlan.durationSeconds;
+
+      segmentPaths.push(segmentPath);
+    }
+
+    const outroPlan = ENV.useBrandedOutro ? createOutroPlan(brandIdentity ?? {
+      brandName: projectName || "VideoForge",
+      websiteUrl,
+      primaryColor: brandPrimary,
+      secondaryColor: brandSecondary,
+      backgroundColor: brandBackground,
+    }) : null;
+
+    if (!ENV.useBrandedOutro) {
       const metadataStart = nowMs();
-      const outroMetadataPath = await writeOutroMetadata(jobId, {
-        enabled: true,
-        logoUsed: Boolean(outroPlan.logoUrl),
-        brandName: outroPlan.brandName,
-        ctaText: outroPlan.ctaText,
-        website: outroPlan.websiteUrl,
-        socialLinksCount: outroPlan.socialLinks?.length ?? 0,
-        duration: outroPlan.durationSeconds,
-        fallbackReason: null,
-      });
-      if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
-      console.log(`[outro] Job ${jobId} metadata written to ${outroMetadataPath}`);
-    } catch (err) {
-      console.warn(`[outro] Job ${jobId} render skipped:`, err);
+      await writeOutroMetadata(jobId, {
+        enabled: false,
+        logoUsed: false,
+        brandName: brandIdentity?.brandName || projectName || "VideoForge",
+        ctaText: brandIdentity?.ctaText || "",
+        website: brandIdentity?.websiteUrl || websiteUrl,
+        socialLinksCount: brandIdentity?.socialLinks?.length ?? 0,
+        duration: 0,
+        fallbackReason: "VIDEOFORGE_USE_BRANDED_OUTRO is not enabled.",
+      }).then(() => {
+        if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
+      }).catch(err => console.warn(`[outro] Job ${jobId} metadata skipped:`, err));
+    } else if (!outroPlan) {
       const metadataStart = nowMs();
       await writeOutroMetadata(jobId, {
         enabled: true,
         logoUsed: false,
-        brandName: outroPlan.brandName,
-        ctaText: outroPlan.ctaText,
-        website: outroPlan.websiteUrl,
-        socialLinksCount: outroPlan.socialLinks?.length ?? 0,
+        brandName: "",
+        ctaText: "",
+        website: undefined,
+        socialLinksCount: 0,
         duration: 0,
-        fallbackReason: err instanceof Error ? err.message : "Outro render failed.",
+        fallbackReason: "No brand identity was available for outro rendering.",
       }).then(() => {
         if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
-      }).catch(metadataErr => console.warn(`[outro] Job ${jobId} metadata skipped:`, metadataErr));
+      }).catch(err => console.warn(`[outro] Job ${jobId} metadata skipped:`, err));
+    } else {
+      try {
+        onProgress?.(79, "rendering_scenes", "Rendering branded outro...");
+        const outroPath = path.join(jobDir, `segment_${scenes.length.toString().padStart(3, "0")}_outro.mp4`);
+        const outroHtml = generateOutroHTML(outroPlan, format, brandIdentity, brandPrimary, brandSecondary, brandBackground);
+        const outroMetrics = await renderHTMLToSilentVideoSegment(
+          outroHtml,
+          outroPath,
+          width,
+          height,
+          outroPlan.durationSeconds,
+          fps
+        );
+        if (timings) {
+          timings.frameCaptureMs += outroMetrics.frameCaptureMs;
+          timings.ffmpegMs += outroMetrics.ffmpegMs;
+          timings.screenshotCount += outroMetrics.screenshotCount;
+          timings.notes.push(`Branded outro added ${outroMetrics.screenshotCount} screenshots.`);
+        }
+        segmentPaths.push(outroPath);
+        outroDuration = outroPlan.durationSeconds;
+        const metadataStart = nowMs();
+        const outroMetadataPath = await writeOutroMetadata(jobId, {
+          enabled: true,
+          logoUsed: Boolean(outroPlan.logoUrl),
+          brandName: outroPlan.brandName,
+          ctaText: outroPlan.ctaText,
+          website: outroPlan.websiteUrl,
+          socialLinksCount: outroPlan.socialLinks?.length ?? 0,
+          duration: outroPlan.durationSeconds,
+          fallbackReason: null,
+        });
+        if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
+        console.log(`[outro] Job ${jobId} metadata written to ${outroMetadataPath}`);
+      } catch (err) {
+        console.warn(`[outro] Job ${jobId} render skipped:`, err);
+        const metadataStart = nowMs();
+        await writeOutroMetadata(jobId, {
+          enabled: true,
+          logoUsed: false,
+          brandName: outroPlan.brandName,
+          ctaText: outroPlan.ctaText,
+          website: outroPlan.websiteUrl,
+          socialLinksCount: outroPlan.socialLinks?.length ?? 0,
+          duration: 0,
+          fallbackReason: err instanceof Error ? err.message : "Outro render failed.",
+        }).then(() => {
+          if (timings) timings.metadataWritingMs += elapsedMs(metadataStart);
+        }).catch(metadataErr => console.warn(`[outro] Job ${jobId} metadata skipped:`, metadataErr));
+      }
     }
+
+    // ── Step 4: Assemble final video ──────────────────────────────────────────
+    onProgress?.(80, "encoding", "Assembling final video with FFmpeg...");
+
+    const outputFilename = `video_${jobId}_${Date.now()}.mp4`;
+    const outputPath = path.join(VIDEOS_DIR, outputFilename);
+    const finalConcatMs = await assembleVideo(segmentPaths, outputPath, format, options.backgroundMusic);
+    if (timings) {
+      timings.finalConcatMs += finalConcatMs;
+      timings.ffmpegMs += finalConcatMs;
+    }
+
+    const stats = await fs.stat(outputPath);
+    const fileSizeMb = parseFloat((stats.size / (1024 * 1024)).toFixed(2));
+    const totalDuration = audioFiles.reduce((sum, a) => sum + a.duration, 0) + outroDuration;
+
+    // Cleanup frames
+    await fs.rm(jobDir, { recursive: true, force: true });
+
+    onProgress?.(100, "complete", "Render complete!");
+
+    if (timings) {
+      timings.totalMs = Math.max(0, Date.now() - Date.parse(timings.startedAt));
+      writeRenderTimingMetadata(timings)
+        .then(outputPath => console.log(`[timings] Job ${jobId} metadata written to ${outputPath}`))
+        .catch(err => console.warn(`[timings] Job ${jobId} metadata skipped:`, err));
+    }
+
+    return {
+      outputPath,
+      durationSeconds: Math.round(totalDuration),
+      fileSizeMb,
+    };
+  } finally {
+    await mediaServer.stop();
   }
-
-  // ── Step 4: Assemble final video ──────────────────────────────────────────
-  onProgress?.(80, "encoding", "Assembling final video with FFmpeg...");
-
-  const outputFilename = `video_${jobId}_${Date.now()}.mp4`;
-  const outputPath = path.join(VIDEOS_DIR, outputFilename);
-  const finalConcatMs = await assembleVideo(segmentPaths, outputPath, format);
-  if (timings) {
-    timings.finalConcatMs += finalConcatMs;
-    timings.ffmpegMs += finalConcatMs;
-  }
-
-  const stats = await fs.stat(outputPath);
-  const fileSizeMb = parseFloat((stats.size / (1024 * 1024)).toFixed(2));
-  const totalDuration = audioFiles.reduce((sum, a) => sum + a.duration, 0) + outroDuration;
-
-  // Cleanup frames
-  await fs.rm(jobDir, { recursive: true, force: true });
-
-  onProgress?.(100, "complete", "Render complete!");
-
-  if (timings) {
-    timings.totalMs = Math.max(0, Date.now() - Date.parse(timings.startedAt));
-    writeRenderTimingMetadata(timings)
-      .then(outputPath => console.log(`[timings] Job ${jobId} metadata written to ${outputPath}`))
-      .catch(err => console.warn(`[timings] Job ${jobId} metadata skipped:`, err));
-  }
-
-  return {
-    outputPath,
-    durationSeconds: Math.round(totalDuration),
-    fileSizeMb,
-  };
 }
 
 // ─── Mode 2: Presenter Video ─────────────────────────────────────────────────

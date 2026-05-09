@@ -18,6 +18,10 @@ export type StockMediaAsset = {
   photographer?: string;
   attribution?: string;
   query: string;
+  score?: number;
+  scoreReasons?: string[];
+  qualityWarnings?: string[];
+  selectedResolution?: { width: number; height: number };
 };
 
 type SceneMediaInput = {
@@ -26,6 +30,7 @@ type SceneMediaInput = {
   visualNotes?: string | null;
   sceneIndex: number;
   format: "16:9" | "9:16" | "1:1";
+  preferredAssetType?: "video" | "photo" | "either";
 };
 
 export type StockMediaTimingSnapshot = {
@@ -186,6 +191,67 @@ async function extractVideoPoster(videoPath: string): Promise<string | undefined
   }
 }
 
+function scoreMediaAsset(
+  assetType: "video" | "photo",
+  width: number,
+  height: number,
+  url: string,
+  query: string,
+  preferredAssetType?: "video" | "photo" | "either"
+) {
+  let score = 100;
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+
+  // 1. Asset Type Preference
+  if (assetType === "video") {
+    if (preferredAssetType === "video" || preferredAssetType === "either" || !preferredAssetType) {
+      score += 40;
+      reasons.push("Preferred asset type (Video)");
+    }
+  } else {
+    if (preferredAssetType === "photo") {
+      score += 40;
+      reasons.push("Preferred asset type (Photo)");
+    } else if (preferredAssetType === "video") {
+      score -= 20;
+      warnings.push("Fallback to photo when video was preferred");
+    }
+  }
+
+  // 2. Resolution Preference
+  if (width >= 1920 || height >= 1920) {
+    score += 20;
+    reasons.push("High resolution (1080p+)");
+  } else if (width < 1080 && height < 1080) {
+    score -= 30;
+    warnings.push("Low resolution media (< 1080p)");
+  }
+
+  // 3. Human / Action elements
+  const humanTerms = ["people", "person", "meeting", "team", "woman", "man", "customer", "client", "employee", "friends", "group", "social", "phone", "laptop", "handshake"];
+  const isHumanQuery = humanTerms.some(t => query.toLowerCase().includes(t));
+  const urlSlug = url.toLowerCase();
+  
+  const hasHumanInSlug = humanTerms.some(t => urlSlug.includes(t));
+  if (isHumanQuery && hasHumanInSlug) {
+    score += 30;
+    reasons.push("Contains requested human/action elements");
+  } else if (isHumanQuery && !hasHumanInSlug) {
+    score -= 10;
+    warnings.push("May lack requested human/action elements");
+  }
+
+  // 4. Avoid weak generic patterns
+  const weakPatterns = ["empty-desk", "handshake", "blank", "abstract", "posing", "smiling-at-camera", "wall", "texture", "background"];
+  if (weakPatterns.some(p => urlSlug.includes(p))) {
+    score -= 40;
+    warnings.push("Contains weak/generic stock pattern");
+  }
+
+  return { score, scoreReasons: reasons, qualityWarnings: warnings };
+}
+
 async function searchPexelsVideo(input: SceneMediaInput, query: string): Promise<StockMediaAsset | null> {
   if (!ENV.pexelsApiKey) return null;
   const searchStart = nowMs();
@@ -212,31 +278,41 @@ async function searchPexelsVideo(input: SceneMediaInput, query: string): Promise
     }>;
   };
 
-  for (const video of data.videos ?? []) {
+  const candidates = (data.videos ?? []).map(video => {
     const files = [...(video.video_files ?? [])]
       .filter(file => file.file_type?.includes("mp4") && file.width >= 960)
       .sort((a, b) => Math.abs(a.width - 1920) - Math.abs(b.width - 1920));
     const file = files[0];
-    if (!file) continue;
+    if (!file) return null;
 
-    const localPath = await downloadAsset(file.link, `pexels_video_${video.id}${mediaExtension(file.link, ".mp4")}`);
-    const posterPath = await extractVideoPoster(localPath);
-    const renderUri = posterPath ? await fileDataUri(posterPath) : undefined;
-    return {
-      type: "video",
-      provider: "pexels",
-      providerId: String(video.id),
-      localPath,
-      posterPath,
-      renderUri,
-      sourceUrl: video.url,
-      photographer: video.user?.name,
-      attribution: video.user?.name ? `Video by ${video.user.name} on Pexels` : "Video from Pexels",
-      query,
-    };
-  }
+    // preferredAssetType is not in SceneMediaInput currently, so we extract it if passed
+    // We will update SceneMediaInput to accept preferredAssetType optional later or use "video" default
+    const scoring = scoreMediaAsset("video", file.width, file.height, video.url, query, input.preferredAssetType);
+    return { video, file, ...scoring };
+  }).filter(c => c !== null).sort((a, b) => (b?.score ?? 0) - (a?.score ?? 0));
 
-  return null;
+  if (candidates.length === 0) return null;
+  const best = candidates[0]!;
+
+  const localPath = await downloadAsset(best.file.link, `pexels_video_${best.video.id}${mediaExtension(best.file.link, ".mp4")}`);
+  const posterPath = await extractVideoPoster(localPath);
+  const renderUri = posterPath ? await fileDataUri(posterPath) : undefined;
+  return {
+    type: "video",
+    provider: "pexels",
+    providerId: String(best.video.id),
+    localPath,
+    posterPath,
+    renderUri,
+    sourceUrl: best.video.url,
+    photographer: best.video.user?.name,
+    attribution: best.video.user?.name ? `Video by ${best.video.user.name} on Pexels` : "Video from Pexels",
+    query,
+    score: best.score,
+    scoreReasons: best.scoreReasons,
+    qualityWarnings: best.qualityWarnings,
+    selectedResolution: { width: best.file.width, height: best.file.height }
+  };
 }
 
 async function searchPexelsPhoto(input: SceneMediaInput, query: string): Promise<StockMediaAsset | null> {
@@ -263,22 +339,35 @@ async function searchPexelsPhoto(input: SceneMediaInput, query: string): Promise
       src?: { original?: string; large2x?: string; large?: string; landscape?: string; portrait?: string };
     }>;
   };
-  const photo = data.photos?.[0];
-  const src = photo?.src?.large2x ?? photo?.src?.large ?? photo?.src?.original;
-  if (!photo || !src) return null;
+  const candidates = (data.photos ?? []).map(photo => {
+    const src = photo?.src?.large2x ?? photo?.src?.large ?? photo?.src?.original;
+    if (!src) return null;
+    
+    const width = 1920; // Pexels doesn't reliably return width in this basic endpoint structure, but large2x is typically high res
+    const height = 1080;
+    const scoring = scoreMediaAsset("photo", width, height, photo.url, query, input.preferredAssetType);
+    return { photo, src, ...scoring };
+  }).filter(c => c !== null).sort((a, b) => (b?.score ?? 0) - (a?.score ?? 0));
 
-  const localPath = await downloadAsset(src, `pexels_photo_${photo.id}${mediaExtension(src, ".jpg")}`);
+  if (candidates.length === 0) return null;
+  const best = candidates[0]!;
+
+  const localPath = await downloadAsset(best.src, `pexels_photo_${best.photo.id}${mediaExtension(best.src, ".jpg")}`);
   const renderUri = await fileDataUri(localPath);
   return {
     type: "photo",
     provider: "pexels",
-    providerId: String(photo.id),
+    providerId: String(best.photo.id),
     localPath,
     renderUri,
-    sourceUrl: photo.url,
-    photographer: photo.photographer,
-    attribution: photo.photographer ? `Photo by ${photo.photographer} on Pexels` : "Photo from Pexels",
+    sourceUrl: best.photo.url,
+    photographer: best.photo.photographer,
+    attribution: best.photo.photographer ? `Photo by ${best.photo.photographer} on Pexels` : "Photo from Pexels",
     query,
+    score: best.score,
+    scoreReasons: best.scoreReasons,
+    qualityWarnings: best.qualityWarnings,
+    selectedResolution: { width: 1920, height: 1080 } // approximation for photo
   };
 }
 
@@ -306,24 +395,39 @@ async function searchUnsplashPhoto(input: SceneMediaInput, query: string): Promi
       urls?: { raw?: string; full?: string; regular?: string };
     }>;
   };
-  const photo = data.results?.[0];
-  const src = photo?.urls?.raw
-    ? `${photo.urls.raw}&w=1920&q=85&fit=crop`
-    : photo?.urls?.full ?? photo?.urls?.regular;
-  if (!photo || !src) return null;
+  const candidates = (data.results ?? []).map(photo => {
+    const src = photo?.urls?.raw
+      ? `${photo.urls.raw}&w=1920&q=85&fit=crop`
+      : photo?.urls?.full ?? photo?.urls?.regular;
+    if (!src) return null;
+    
+    // Unsplash results don't always provide width/height here without more detailed types, assuming high res due to raw/full
+    const width = 1920; 
+    const height = 1080;
+    const url = photo.links?.html ?? "https://unsplash.com";
+    const scoring = scoreMediaAsset("photo", width, height, url, query, input.preferredAssetType);
+    return { photo, src, url, ...scoring };
+  }).filter(c => c !== null).sort((a, b) => (b?.score ?? 0) - (a?.score ?? 0));
 
-  const localPath = await downloadAsset(src, `unsplash_photo_${photo.id}.jpg`);
+  if (candidates.length === 0) return null;
+  const best = candidates[0]!;
+
+  const localPath = await downloadAsset(best.src, `unsplash_photo_${best.photo.id}.jpg`);
   const renderUri = await fileDataUri(localPath);
   return {
     type: "photo",
     provider: "unsplash",
-    providerId: photo.id,
+    providerId: best.photo.id,
     localPath,
     renderUri,
-    sourceUrl: photo.links?.html ?? "https://unsplash.com",
-    photographer: photo.user?.name,
-    attribution: photo.user?.name ? `Photo by ${photo.user.name} on Unsplash` : "Photo from Unsplash",
+    sourceUrl: best.url,
+    photographer: best.photo.user?.name,
+    attribution: best.photo.user?.name ? `Photo by ${best.photo.user.name} on Unsplash` : "Photo from Unsplash",
     query,
+    score: best.score,
+    scoreReasons: best.scoreReasons,
+    qualityWarnings: best.qualityWarnings,
+    selectedResolution: { width: 1920, height: 1080 }
   };
 }
 
@@ -337,6 +441,7 @@ export async function resolveStockMediaForQuery(input: StockMediaQueryInput): Pr
     narration: input.query,
     sceneIndex: input.sceneIndex,
     format: input.format,
+    preferredAssetType: input.preferredAssetType,
   };
 
   if (input.preferredAssetType === "video") {
