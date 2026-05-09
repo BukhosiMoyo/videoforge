@@ -26,11 +26,22 @@ export type InsertUser = typeof users.$inferInsert;
 
 // ─── Projects ────────────────────────────────────────────────────────────────
 
+export type BrandSocialPlatform = "facebook" | "instagram" | "linkedin" | "tiktok" | "youtube" | "x" | "other";
+
+export type BrandSocialLink = {
+  platform: BrandSocialPlatform;
+  label?: string;
+  url: string;
+};
+
 export const projects = mysqlTable("projects", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull(),
   name: varchar("name", { length: 255 }).notNull(),
   websiteUrl: varchar("websiteUrl", { length: 512 }),
+  logoUrl: text("logoUrl"),
+  socialLinks: json("socialLinks").$type<BrandSocialLink[]>(),
+  ctaText: varchar("ctaText", { length: 255 }),
   pageUrl: varchar("pageUrl", { length: 512 }),
   pageSlug: varchar("pageSlug", { length: 128 }),
   localFolderPath: varchar("localFolderPath", { length: 1024 }),

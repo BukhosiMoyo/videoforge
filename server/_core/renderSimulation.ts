@@ -37,6 +37,7 @@ import {
   type SelectedMediaAsset,
   writeMediaSelectionPlanMetadata,
 } from "./mediaSelectionPlan.js";
+import { normalizeSocialLinks, type BrandIdentity } from "./brandIdentity.js";
 
 // Track active renders to avoid duplicate processing
 const activeRenders = new Set<number>();
@@ -104,6 +105,8 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
     let projectName: string | undefined;
     let brandPrimary: string | undefined;
     let brandSecondary: string | undefined;
+    let brandBackground: string | undefined;
+    let brandIdentity: BrandIdentity | undefined;
     let presenterImagePath: string | null = null;
     let videoTitle: string | undefined;
     let theme: VideoTheme = "auto";
@@ -124,10 +127,21 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
         projectName = project.name;
         brandPrimary = project.brandPrimary ?? undefined;
         brandSecondary = project.brandSecondary ?? undefined;
+        brandBackground = project.brandBackground ?? undefined;
         websiteUrl = (project as any).websiteUrl ?? undefined;
         projectTone = project.tone;
         targetAudience = project.targetAudience;
         conversionGoal = project.conversionGoal;
+        brandIdentity = {
+          brandName: project.name,
+          logoUrl: project.logoUrl ?? undefined,
+          websiteUrl: project.websiteUrl ?? undefined,
+          socialLinks: normalizeSocialLinks(project.socialLinks),
+          primaryColor: project.brandPrimary ?? undefined,
+          secondaryColor: project.brandSecondary ?? undefined,
+          backgroundColor: project.brandBackground ?? undefined,
+          ctaText: project.ctaText ?? undefined,
+        };
       }
     } catch (_) { /* best effort */ }
 
@@ -317,6 +331,8 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
       videoTitle,
       brandPrimary,
       brandSecondary,
+      brandBackground,
+      brandIdentity,
       theme,
       websiteUrl,
       selectedMediaAssets: selectedMediaAssetsForRender,

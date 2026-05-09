@@ -19,6 +19,7 @@ import { resolveSceneStockMedia, type StockMediaAsset } from "./stockMedia.js";
 import type { SelectedMediaAsset } from "./mediaSelectionPlan.js";
 import type { BeatPlan, VisualBeat } from "./beatPlans.js";
 import type { BeatCopy, BeatCopyPlan } from "./beatCopy.js";
+import { createOutroPlan, type BrandIdentity, type OutroMetadata, type OutroPlan } from "./brandIdentity.js";
 
 const execAsync = promisify(execCb);
 
@@ -65,6 +66,8 @@ export interface RenderOptions {
   videoTitle?: string;
   brandPrimary?: string;
   brandSecondary?: string;
+  brandBackground?: string;
+  brandIdentity?: BrandIdentity;
   theme?: VideoTheme;
   websiteUrl?: string;
   selectedMediaAssets?: SelectedMediaAsset[];
@@ -171,6 +174,13 @@ async function writeMediaUsageMetadata(jobId: number, metadata: MediaUsageMetada
 async function writeBeatRenderingMetadata(jobId: number, metadata: BeatRenderingMetadata): Promise<string> {
   await fs.mkdir(RENDER_METADATA_DIR, { recursive: true });
   const outputPath = path.join(RENDER_METADATA_DIR, `job_${jobId}_beat_rendering.json`);
+  await fs.writeFile(outputPath, `${JSON.stringify(metadata, null, 2)}\n`, "utf-8");
+  return outputPath;
+}
+
+async function writeOutroMetadata(jobId: number, metadata: OutroMetadata): Promise<string> {
+  await fs.mkdir(RENDER_METADATA_DIR, { recursive: true });
+  const outputPath = path.join(RENDER_METADATA_DIR, `job_${jobId}_outro.json`);
   await fs.writeFile(outputPath, `${JSON.stringify(metadata, null, 2)}\n`, "utf-8");
   return outputPath;
 }
@@ -304,6 +314,67 @@ async function renderHTMLToVideoSegment(
   await fs.rm(frameDir, { recursive: true, force: true });
 }
 
+async function renderHTMLToSilentVideoSegment(
+  html: string,
+  outputPath: string,
+  width: number,
+  height: number,
+  duration: number,
+  fps: number,
+  onFrameProgress?: (frame: number, frameCount: number) => void
+): Promise<void> {
+  const puppeteer = await import("puppeteer");
+  const frameDir = path.join(TEMP_DIR, `frames_${Date.now()}_${Math.random().toString(36).slice(2)}`);
+  await fs.mkdir(frameDir, { recursive: true });
+
+  const browser = await puppeteer.default.launch({
+    headless: true,
+    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-gpu", "--allow-file-access-from-files"],
+  });
+
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width, height });
+    await page.setContent(html, { waitUntil: "networkidle0", timeout: 30000 }).catch(async () => {
+      await page.setContent(html, { waitUntil: "domcontentloaded" });
+    });
+    await new Promise((r) => setTimeout(r, 800));
+
+    const frameCount = Math.max(1, Math.ceil(duration * fps));
+    for (let frame = 0; frame < frameCount; frame++) {
+      const timeMs = frameCount === 1 ? 0 : (frame / (frameCount - 1)) * duration * 1000;
+      await page.evaluate((ms) => {
+        const animations = document.getAnimations();
+        for (const animation of animations) {
+          try {
+            animation.pause();
+            animation.currentTime = ms;
+          } catch {
+            // Ignore animations the browser cannot seek.
+          }
+        }
+      }, timeMs);
+      const framePath = path.join(frameDir, `frame_${frame.toString().padStart(5, "0")}.png`);
+      await page.screenshot({ path: framePath, type: "png" });
+      if (frame === 0 || frame === frameCount - 1 || frame % Math.max(1, Math.round(fps * 2)) === 0) {
+        onFrameProgress?.(frame + 1, frameCount);
+      }
+    }
+    await page.close();
+  } finally {
+    await browser.close();
+  }
+
+  await execAsync(
+    `ffmpeg -y -framerate ${fps} -i "${path.join(frameDir, "frame_%05d.png")}" ` +
+      `-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t ${duration} ` +
+      `-c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 192k ` +
+      `-pix_fmt yuv420p -shortest "${outputPath}"`
+  );
+
+  await fs.rm(frameDir, { recursive: true, force: true });
+}
+
 async function seekPageVideos(page: any, seconds: number): Promise<void> {
   await page.evaluate(`
     (async () => {
@@ -414,6 +485,78 @@ function escapeHtml(value: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function resolveRenderableAssetUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (/^(https?:|data:|file:)/i.test(value)) return value;
+  return pathToFileURL(value).href;
+}
+
+function generateOutroHTML(
+  outro: OutroPlan,
+  format: "16:9" | "9:16" | "1:1",
+  brandIdentity: BrandIdentity | undefined,
+  brandPrimary?: string,
+  brandSecondary?: string,
+  brandBackground?: string
+): string {
+  const dimensions = {
+    "16:9": { width: 1920, height: 1080 },
+    "9:16": { width: 1080, height: 1920 },
+    "1:1": { width: 1080, height: 1080 },
+  };
+  const { width, height } = dimensions[format];
+  const primary = brandIdentity?.primaryColor || brandPrimary || "#6366f1";
+  const secondary = brandIdentity?.secondaryColor || brandSecondary || "#f59e0b";
+  const background = brandIdentity?.backgroundColor || brandBackground || "#05070c";
+  const pad = Math.round(width * (format === "9:16" ? 0.085 : 0.075));
+  const headlineSize = Math.round(width * (format === "9:16" ? 0.065 : 0.05));
+  const small = Math.round(width * (format === "9:16" ? 0.026 : 0.016));
+  const logoUrl = resolveRenderableAssetUrl(outro.logoUrl);
+  const brandName = escapeHtml(outro.brandName);
+  const ctaText = escapeHtml(outro.ctaText);
+  const website = outro.websiteUrl ? escapeHtml(outro.websiteUrl.replace(/^https?:\/\//i, "").replace(/\/$/, "")) : "";
+  const socials = (outro.socialLinks ?? []).slice(0, 4);
+  const socialText = socials
+    .map(link => escapeHtml(link.label || link.platform))
+    .join("<span></span>");
+  const logoMarkup = logoUrl
+    ? `<img class="logo" src="${escapeHtml(logoUrl)}" alt="" />`
+    : `<div class="brand-lockup">${brandName}</div>`;
+
+  return `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  :root { --primary:${primary}; --secondary:${secondary}; --duration:${outro.durationSeconds}s; }
+  html, body { width:${width}px; height:${height}px; overflow:hidden; background:${background}; color:#fff; font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif; }
+  .outro { position:relative; width:100%; height:100%; overflow:hidden; isolation:isolate; display:grid; place-items:center; padding:${pad}px; background:linear-gradient(135deg,${background} 0%,#0b1020 58%,#05070c 100%); }
+  .outro:before { content:""; position:absolute; inset:-15%; z-index:0; background:radial-gradient(circle at 22% 22%, ${primary}55 0, transparent 24%), radial-gradient(circle at 82% 74%, ${secondary}44 0, transparent 24%); filter:blur(18px); opacity:.9; animation:atmosphere var(--duration) ease-in-out both; }
+  .outro:after { content:""; position:absolute; inset:${Math.round(width * 0.025)}px; z-index:1; border:1px solid rgba(255,255,255,.12); border-radius:${Math.round(width * 0.024)}px; pointer-events:none; }
+  .content { position:relative; z-index:2; width:100%; max-width:${Math.round(width * (format === "9:16" ? 0.78 : 0.7))}px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:${Math.round(height * 0.035)}px; animation:contentIn .7s ease both; }
+  .logo { max-width:${Math.round(width * (format === "9:16" ? 0.34 : 0.18))}px; max-height:${Math.round(height * 0.16)}px; object-fit:contain; filter:drop-shadow(0 18px 54px rgba(0,0,0,.45)); }
+  .brand-lockup { font-size:${Math.round(width * (format === "9:16" ? 0.052 : 0.038))}px; line-height:1; font-weight:950; letter-spacing:0; }
+  h1 { font-size:${headlineSize}px; line-height:1.02; font-weight:950; max-width:${Math.round(width * (format === "9:16" ? 0.76 : 0.6))}px; text-wrap:balance; }
+  .cta { display:inline-flex; align-items:center; justify-content:center; min-height:${Math.round(height * 0.06)}px; padding:0 ${Math.round(width * 0.03)}px; border-radius:999px; background:linear-gradient(135deg,var(--primary),var(--secondary)); color:#fff; font-size:${small}px; font-weight:900; box-shadow:0 22px 70px ${primary}55; }
+  .website { font-size:${small}px; color:rgba(226,232,240,.9); font-weight:750; }
+  .socials { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:${Math.round(width * 0.014)}px; color:rgba(226,232,240,.72); font-size:${Math.round(small * .78)}px; font-weight:750; }
+  .socials span { width:5px; height:5px; border-radius:50%; background:rgba(255,255,255,.36); display:inline-block; }
+  @keyframes atmosphere { from { transform:scale(1) rotate(0deg); } to { transform:scale(1.08) rotate(4deg); } }
+  @keyframes contentIn { from { opacity:0; transform:translateY(28px) scale(.985); } to { opacity:1; transform:translateY(0) scale(1); } }
+</style></head>
+<body>
+  <main class="outro">
+    <section class="content">
+      ${logoMarkup}
+      <h1>${ctaText}</h1>
+      <div class="cta">${website ? "Visit Website" : "Get Started"}</div>
+      ${website ? `<div class="website">${website}</div>` : ""}
+      ${socialText ? `<div class="socials">${socialText}</div>` : ""}
+    </section>
+  </main>
+</body></html>`;
 }
 
 function pickStableTemplate(scene: Scene, sceneIndex: number, totalScenes: number): StableTemplate {
@@ -535,7 +678,6 @@ function generateMediaSceneHTML(
   const secondary = brandSecondary || "#f59e0b";
   const title = escapeHtml(scene.title);
   const proj = escapeHtml(projectName || "VideoForge");
-  const attribution = escapeHtml(media.attribution ?? media.provider);
   const source = media.renderUri ?? pathToFileURL(media.posterPath ?? media.localPath).href;
   const mediaTag = `<img class="bg-media" src="${source}" alt="" />`;
   const headlineSize = Math.round(width * (format === "9:16" ? 0.06 : 0.044));
@@ -562,7 +704,6 @@ function generateMediaSceneHTML(
   .copy { max-width:${Math.round(width * (format === "9:16" ? 0.78 : 0.38))}px; animation:copyIn 900ms ease both; }
   h1 { font-size:${headlineSize}px; line-height:1.02; letter-spacing:-.015em; font-weight:950; text-wrap:balance; text-shadow:0 22px 80px rgba(0,0,0,.9); }
   .footer { position:absolute; z-index:4; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.035)}px; display:flex; justify-content:space-between; align-items:center; color:rgba(226,232,240,.72); font-size:${small}px; text-shadow:0 10px 28px rgba(0,0,0,.7); }
-  .credit { max-width:${Math.round(width * 0.34)}px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; opacity:.58; }
   .bar { width:${Math.round(width * 0.22)}px; height:4px; background:rgba(255,255,255,.14); border-radius:99px; overflow:hidden; }
   .bar span { display:block; height:100%; width:${((sceneIndex + 1) / totalScenes) * 100}%; background:linear-gradient(90deg,${primary},${secondary}); }
   @keyframes kenburns { from { transform:scale(1.04) translate3d(0,0,0); } to { transform:scale(1.14) translate3d(-2.4%,1.6%,0); } }
@@ -576,7 +717,7 @@ function generateMediaSceneHTML(
         <h1>${title}</h1>
       </div>
     </section>
-    <div class="footer"><span>${proj}</span><span class="credit">${attribution}</span><span class="bar"><span></span></span></div>
+    <div class="footer"><span>${proj}</span><span class="bar"><span></span></span></div>
   </main>
 </body></html>`;
 }
@@ -799,7 +940,6 @@ function generateBeatAwareSceneHTML(
   const secondary = brandSecondary || "#f59e0b";
   const title = escapeHtml(scene.title);
   const proj = escapeHtml(projectName || "VideoForge");
-  const attribution = media ? escapeHtml(media.attribution ?? media.provider) : "";
   const source = media ? media.renderUri ?? pathToFileURL(media.posterPath ?? media.localPath).href : "";
   const mediaTag = media ? `<img class="media-visual" src="${source}" alt="" />` : `<div class="media-visual bg-abstract"></div>`;
   const headlineSize = Math.round(width * (format === "9:16" ? 0.05 : 0.036));
@@ -859,7 +999,6 @@ function generateBeatAwareSceneHTML(
   .layout-clean-stat-card .media-panel, .layout-comment-focus .media-panel, .layout-cta-focus .media-panel { inset:0; width:100%; height:100%; border-radius:0; border:0; opacity:.24; filter:blur(1px); }
   .layout-clean-stat-card .beat-support, .layout-comment-focus .beat-support, .layout-cta-focus .beat-support { right:${pad}px; top:${Math.round(height * 0.28)}px; width:${Math.round(width * 0.32)}px; }
   .footer { position:absolute; z-index:7; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.035)}px; display:flex; justify-content:space-between; align-items:center; color:rgba(226,232,240,.78); font-size:${small}px; text-shadow:0 10px 28px rgba(0,0,0,.7); }
-  .credit { max-width:${Math.round(width * 0.34)}px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; opacity:.58; }
   .bar { width:${Math.round(width * 0.22)}px; height:4px; background:rgba(255,255,255,.14); border-radius:99px; overflow:hidden; }
   .bar span { display:block; height:100%; width:${((sceneIndex + 1) / totalScenes) * 100}%; background:linear-gradient(90deg,${primary},${secondary}); }
   @keyframes mediaShift { 0% { transform:scale(1.03) translate3d(0,0,0); } 100% { transform:scale(1.08) translate3d(-1%,.6%,0); } }
@@ -876,7 +1015,7 @@ function generateBeatAwareSceneHTML(
         <h1>${title}</h1>
       </div>
     </section>
-    <div class="footer"><span>${proj}</span><span class="credit">${attribution}</span><span class="bar"><span></span></span></div>
+    <div class="footer"><span>${proj}</span><span class="bar"><span></span></span></div>
   </main>
 </body></html>`;
 
@@ -1142,6 +1281,8 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     format,
     brandPrimary,
     brandSecondary,
+    brandBackground,
+    brandIdentity,
     projectName,
     videoTitle,
     theme,
@@ -1380,6 +1521,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
   // ── Step 3: Screenshot each HTML slide ───────────────────────────────────
   const fps = 24;
   const segmentPaths: string[] = [];
+  let outroDuration = 0;
 
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
@@ -1415,6 +1557,77 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     segmentPaths.push(segmentPath);
   }
 
+  const outroPlan = ENV.useBrandedOutro ? createOutroPlan(brandIdentity ?? {
+    brandName: projectName || "VideoForge",
+    websiteUrl,
+    primaryColor: brandPrimary,
+    secondaryColor: brandSecondary,
+    backgroundColor: brandBackground,
+  }) : null;
+
+  if (!ENV.useBrandedOutro) {
+    await writeOutroMetadata(jobId, {
+      enabled: false,
+      logoUsed: false,
+      brandName: brandIdentity?.brandName || projectName || "VideoForge",
+      ctaText: brandIdentity?.ctaText || "",
+      website: brandIdentity?.websiteUrl || websiteUrl,
+      socialLinksCount: brandIdentity?.socialLinks?.length ?? 0,
+      duration: 0,
+      fallbackReason: "VIDEOFORGE_USE_BRANDED_OUTRO is not enabled.",
+    }).catch(err => console.warn(`[outro] Job ${jobId} metadata skipped:`, err));
+  } else if (!outroPlan) {
+    await writeOutroMetadata(jobId, {
+      enabled: true,
+      logoUsed: false,
+      brandName: "",
+      ctaText: "",
+      website: undefined,
+      socialLinksCount: 0,
+      duration: 0,
+      fallbackReason: "No brand identity was available for outro rendering.",
+    }).catch(err => console.warn(`[outro] Job ${jobId} metadata skipped:`, err));
+  } else {
+    try {
+      onProgress?.(79, "rendering_scenes", "Rendering branded outro...");
+      const outroPath = path.join(jobDir, `segment_${scenes.length.toString().padStart(3, "0")}_outro.mp4`);
+      const outroHtml = generateOutroHTML(outroPlan, format, brandIdentity, brandPrimary, brandSecondary, brandBackground);
+      await renderHTMLToSilentVideoSegment(
+        outroHtml,
+        outroPath,
+        width,
+        height,
+        outroPlan.durationSeconds,
+        fps
+      );
+      segmentPaths.push(outroPath);
+      outroDuration = outroPlan.durationSeconds;
+      const outroMetadataPath = await writeOutroMetadata(jobId, {
+        enabled: true,
+        logoUsed: Boolean(outroPlan.logoUrl),
+        brandName: outroPlan.brandName,
+        ctaText: outroPlan.ctaText,
+        website: outroPlan.websiteUrl,
+        socialLinksCount: outroPlan.socialLinks?.length ?? 0,
+        duration: outroPlan.durationSeconds,
+        fallbackReason: null,
+      });
+      console.log(`[outro] Job ${jobId} metadata written to ${outroMetadataPath}`);
+    } catch (err) {
+      console.warn(`[outro] Job ${jobId} render skipped:`, err);
+      await writeOutroMetadata(jobId, {
+        enabled: true,
+        logoUsed: false,
+        brandName: outroPlan.brandName,
+        ctaText: outroPlan.ctaText,
+        website: outroPlan.websiteUrl,
+        socialLinksCount: outroPlan.socialLinks?.length ?? 0,
+        duration: 0,
+        fallbackReason: err instanceof Error ? err.message : "Outro render failed.",
+      }).catch(metadataErr => console.warn(`[outro] Job ${jobId} metadata skipped:`, metadataErr));
+    }
+  }
+
   // ── Step 4: Assemble final video ──────────────────────────────────────────
   onProgress?.(80, "encoding", "Assembling final video with FFmpeg...");
 
@@ -1424,7 +1637,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
 
   const stats = await fs.stat(outputPath);
   const fileSizeMb = parseFloat((stats.size / (1024 * 1024)).toFixed(2));
-  const totalDuration = audioFiles.reduce((sum, a) => sum + a.duration, 0);
+  const totalDuration = audioFiles.reduce((sum, a) => sum + a.duration, 0) + outroDuration;
 
   // Cleanup frames
   await fs.rm(jobDir, { recursive: true, force: true });

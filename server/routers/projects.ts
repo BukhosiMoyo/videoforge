@@ -11,6 +11,12 @@ import {
   updateProject,
 } from "../db";
 
+const socialLinkSchema = z.object({
+  platform: z.enum(["facebook", "instagram", "linkedin", "tiktok", "youtube", "x", "other"]),
+  label: z.string().optional(),
+  url: z.string().min(1),
+});
+
 export const projectsRouter = router({
   list: protectedProcedure.query(({ ctx }) => getProjects(ctx.user.id)),
 
@@ -23,6 +29,9 @@ export const projectsRouter = router({
       z.object({
         name: z.string().min(1).max(255),
         websiteUrl: z.string().optional().transform(v => v?.trim() || undefined),
+        logoUrl: z.string().optional().transform(v => v?.trim() || undefined),
+        socialLinks: z.array(socialLinkSchema).optional(),
+        ctaText: z.string().max(255).optional().transform(v => v?.trim() || undefined),
         localFolderPath: z.string().optional(),
         pageUrl: z.string().optional(),
         pageSlug: z.string().optional(),
@@ -47,6 +56,9 @@ export const projectsRouter = router({
         id: z.number(),
         name: z.string().min(1).max(255).optional(),
         websiteUrl: z.string().optional().transform(v => v?.trim() || undefined),
+        logoUrl: z.string().optional().transform(v => v?.trim() || undefined),
+        socialLinks: z.array(socialLinkSchema).optional(),
+        ctaText: z.string().max(255).optional().transform(v => v?.trim() || undefined),
         localFolderPath: z.string().optional(),
         pageUrl: z.string().optional(),
         pageSlug: z.string().optional(),

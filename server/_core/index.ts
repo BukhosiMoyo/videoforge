@@ -10,7 +10,7 @@ import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 import { resumeRenderSimulations, backfillMissingVideos } from "./renderSimulation";
-import { getVideoById, updatePresenterProfile } from "../db";
+import { getProjectById, getVideoById, updatePresenterProfile, updateProject } from "../db";
 import fs from "fs";
 import multer from "multer";
 
@@ -25,6 +25,19 @@ const presenterStorage = multer.diskStorage({
   },
 });
 const presenterUpload = multer({ storage: presenterStorage, limits: { fileSize: 50 * 1024 * 1024 } });
+
+// ── Multer: project logo upload ─────────────────────────────────────────────
+const PROJECT_LOGO_DIR = path.join(process.env.HOME || "", "Projects", "videoforge", "output", "project-logos");
+fs.mkdirSync(PROJECT_LOGO_DIR, { recursive: true });
+const projectLogoStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, PROJECT_LOGO_DIR),
+  filename: (req, file, cb) => {
+    const id = path.basename(req.params.id ?? "project");
+    const ext = path.extname(file.originalname) || ".png";
+    cb(null, `project_${id}_logo_${Date.now()}${ext}`);
+  },
+});
+const projectLogoUpload = multer({ storage: projectLogoStorage, limits: { fileSize: 10 * 1024 * 1024 } });
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -81,6 +94,42 @@ async function startServer() {
     const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
     res.setHeader("Content-Type", mime);
     fs.createReadStream(profile.localImagePath).pipe(res);
+  });
+
+  // ── Project logo upload route ───────────────────────────────────────────────
+  app.post("/api/projects/:id/logo", projectLogoUpload.single("logo"), async (req, res) => {
+    const id = parseInt(req.params.id ?? "", 10);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
+    if (!req.file) { res.status(400).json({ error: "No file uploaded" }); return; }
+    try {
+      await updateProject(id, { logoUrl: req.file.path });
+      res.json({ success: true, logoUrl: req.file.path });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ── Project logo serve route ────────────────────────────────────────────────
+  app.get("/api/projects/:id/logo", async (req, res) => {
+    const id = parseInt(req.params.id ?? "", 10);
+    if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
+    const project = await getProjectById(id).catch(() => undefined);
+    if (!project?.logoUrl) {
+      res.status(404).json({ error: "No logo available" });
+      return;
+    }
+    if (/^https?:\/\//i.test(project.logoUrl)) {
+      res.redirect(project.logoUrl);
+      return;
+    }
+    if (!fs.existsSync(project.logoUrl)) {
+      res.status(404).json({ error: "Logo file not found" });
+      return;
+    }
+    const ext = path.extname(project.logoUrl).toLowerCase();
+    const mime = ext === ".svg" ? "image/svg+xml" : ext === ".webp" ? "image/webp" : ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : "image/png";
+    res.setHeader("Content-Type", mime);
+    fs.createReadStream(project.logoUrl).pipe(res);
   });
 
   // ── Video streaming route (supports range requests for seeking) ──────────────

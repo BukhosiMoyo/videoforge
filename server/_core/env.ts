@@ -13,4 +13,5 @@ export const ENV = {
   freepikApiKey: process.env.FREEPIK_API_KEY ?? "",
   useMediaSelectionPlan: process.env.VIDEOFORGE_USE_MEDIA_SELECTION_PLAN === "1",
   useBeatRendering: process.env.VIDEOFORGE_USE_BEAT_RENDERING === "1",
+  useBrandedOutro: process.env.VIDEOFORGE_USE_BRANDED_OUTRO === "1",
 };
