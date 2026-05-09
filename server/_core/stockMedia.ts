@@ -21,6 +21,9 @@ export type StockMediaAsset = {
   score?: number;
   scoreReasons?: string[];
   qualityWarnings?: string[];
+  rejectionReasons?: string[];
+  abstractPenalty?: number;
+  humanContextBoost?: number;
   selectedResolution?: { width: number; height: number };
 };
 
@@ -202,6 +205,9 @@ function scoreMediaAsset(
   let score = 100;
   const reasons: string[] = [];
   const warnings: string[] = [];
+  const rejections: string[] = [];
+  let abstractPenalty = 0;
+  let humanContextBoost = 0;
 
   // 1. Asset Type Preference
   if (assetType === "video") {
@@ -228,28 +234,52 @@ function scoreMediaAsset(
     warnings.push("Low resolution media (< 1080p)");
   }
 
-  // 3. Human / Action elements
-  const humanTerms = ["people", "person", "meeting", "team", "woman", "man", "customer", "client", "employee", "friends", "group", "social", "phone", "laptop", "handshake"];
-  const isHumanQuery = humanTerms.some(t => query.toLowerCase().includes(t));
   const urlSlug = url.toLowerCase();
-  
+  const queryLower = query.toLowerCase();
+
+  // 3. Abstract Penalty (Strong Rejection)
+  const abstractTerms = [
+    "abstract", "particles", "neon", "waves", "wave", "glowing", "glow", 
+    "digital tunnel", "matrix", "cyber", "futuristic background", 
+    "technology background", "ai background", "data stream", "loop background", 
+    "screensaver", "laser", "vortex"
+  ];
+  const hasAbstractSlug = abstractTerms.some(t => urlSlug.includes(t));
+  const hasAbstractQuery = abstractTerms.some(t => queryLower.includes(t));
+
+  if (hasAbstractSlug || hasAbstractQuery) {
+    abstractPenalty = -100;
+    score += abstractPenalty;
+    rejections.push("Rejected: Contains abstract/flashy tech pattern");
+  }
+
+  // 4. Human / Action elements Boost
+  const humanTerms = [
+    "people", "person", "meeting", "team", "woman", "man", "customer", 
+    "client", "employee", "friends", "group", "social", "phone", "laptop", 
+    "handshake", "business owner", "entrepreneur", "dashboard", "office", 
+    "working", "planning", "conversation", "hands", "marketing team"
+  ];
+  const isHumanQuery = humanTerms.some(t => queryLower.includes(t));
   const hasHumanInSlug = humanTerms.some(t => urlSlug.includes(t));
+  
   if (isHumanQuery && hasHumanInSlug) {
-    score += 30;
+    humanContextBoost = 40;
+    score += humanContextBoost;
     reasons.push("Contains requested human/action elements");
   } else if (isHumanQuery && !hasHumanInSlug) {
     score -= 10;
     warnings.push("May lack requested human/action elements");
   }
 
-  // 4. Avoid weak generic patterns
-  const weakPatterns = ["empty-desk", "handshake", "blank", "abstract", "posing", "smiling-at-camera", "wall", "texture", "background"];
+  // 5. Avoid weak generic patterns
+  const weakPatterns = ["empty-desk", "handshake", "blank", "posing", "smiling-at-camera", "wall", "texture", "background"];
   if (weakPatterns.some(p => urlSlug.includes(p))) {
     score -= 40;
     warnings.push("Contains weak/generic stock pattern");
   }
 
-  return { score, scoreReasons: reasons, qualityWarnings: warnings };
+  return { score, scoreReasons: reasons, qualityWarnings: warnings, rejectionReasons: rejections, abstractPenalty, humanContextBoost };
 }
 
 async function searchPexelsVideo(input: SceneMediaInput, query: string): Promise<StockMediaAsset | null> {
@@ -311,6 +341,9 @@ async function searchPexelsVideo(input: SceneMediaInput, query: string): Promise
     score: best.score,
     scoreReasons: best.scoreReasons,
     qualityWarnings: best.qualityWarnings,
+    rejectionReasons: best.rejectionReasons,
+    abstractPenalty: best.abstractPenalty,
+    humanContextBoost: best.humanContextBoost,
     selectedResolution: { width: best.file.width, height: best.file.height }
   };
 }
@@ -367,6 +400,9 @@ async function searchPexelsPhoto(input: SceneMediaInput, query: string): Promise
     score: best.score,
     scoreReasons: best.scoreReasons,
     qualityWarnings: best.qualityWarnings,
+    rejectionReasons: best.rejectionReasons,
+    abstractPenalty: best.abstractPenalty,
+    humanContextBoost: best.humanContextBoost,
     selectedResolution: { width: 1920, height: 1080 } // approximation for photo
   };
 }
@@ -427,6 +463,9 @@ async function searchUnsplashPhoto(input: SceneMediaInput, query: string): Promi
     score: best.score,
     scoreReasons: best.scoreReasons,
     qualityWarnings: best.qualityWarnings,
+    rejectionReasons: best.rejectionReasons,
+    abstractPenalty: best.abstractPenalty,
+    humanContextBoost: best.humanContextBoost,
     selectedResolution: { width: 1920, height: 1080 }
   };
 }

@@ -25,6 +25,9 @@ export type SelectedMediaAsset = {
   score?: number;
   scoreReasons?: string[];
   qualityWarnings?: string[];
+  rejectionReasons?: string[];
+  abstractPenalty?: number;
+  humanContextBoost?: number;
   selectedResolution?: { width: number; height: number };
 };
 
@@ -129,6 +132,9 @@ function stockAssetToSelectedMediaAsset(
     score: asset.score,
     scoreReasons: asset.scoreReasons,
     qualityWarnings: asset.qualityWarnings,
+    rejectionReasons: asset.rejectionReasons,
+    abstractPenalty: asset.abstractPenalty,
+    humanContextBoost: asset.humanContextBoost,
     selectedResolution: asset.selectedResolution,
   };
 }

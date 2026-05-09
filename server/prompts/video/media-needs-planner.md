@@ -18,7 +18,7 @@ Requirements:
 - Use VisualStrategy to preserve full-video cohesion.
 - Avoid repeated queries across the video.
 - Keep every query practical for stock search.
-
+- For AI, automation, software, marketing, and business topics, prefer real human/business context over abstract tech visuals. Do not request neon waves, particles, digital tunnels, or generic AI backgrounds unless explicitly requested.
 Avoid shallow queries:
 - business meeting
 - office team
