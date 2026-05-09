@@ -11,7 +11,7 @@ export const ENV = {
   pexelsApiKey: process.env.PEXELS_API_KEY ?? "",
   unsplashAccessKey: process.env.UNSPLASH_ACCESS_KEY ?? "",
   freepikApiKey: process.env.FREEPIK_API_KEY ?? "",
-  useMediaSelectionPlan: process.env.VIDEOFORGE_USE_MEDIA_SELECTION_PLAN === "1",
-  useBeatRendering: process.env.VIDEOFORGE_USE_BEAT_RENDERING === "1",
-  useBrandedOutro: process.env.VIDEOFORGE_USE_BRANDED_OUTRO === "1",
+  useMediaSelectionPlan: process.env.VIDEOFORGE_DISABLE_MEDIA_SELECTION_PLAN !== "1",
+  useBeatRendering: process.env.VIDEOFORGE_DISABLE_BEAT_RENDERING !== "1",
+  useBrandedOutro: process.env.VIDEOFORGE_DISABLE_BRANDED_OUTRO !== "1",
 };

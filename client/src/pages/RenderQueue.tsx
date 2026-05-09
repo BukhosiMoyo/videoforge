@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { useLocation, useParams } from "wouter";
-import { Zap, Plus, RefreshCw, Clock, CheckCircle2, XCircle, Loader2, Film, Monitor, Smartphone, Square } from "lucide-react";
+import { Zap, Plus, RefreshCw, Clock, CheckCircle2, XCircle, Loader2, Film, Monitor, Smartphone, Square, Check, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -9,16 +9,46 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { toast } from "sonner";
 import { formatDistanceToNow } from "date-fns";
+import { cn } from "@/lib/utils";
 
-const FORMAT_OPTIONS = [
-  { value: "16:9", label: "16:9 — YouTube / Website", icon: Monitor, desc: "1920×1080 Full HD" },
-  { value: "9:16", label: "9:16 — Reels / TikTok", icon: Smartphone, desc: "1080×1920 Vertical" },
-  { value: "1:1", label: "1:1 — Square / LinkedIn", icon: Square, desc: "1080×1080 Square" },
+type FormatValue = "16:9" | "9:16" | "1:1";
+
+const FORMAT_OPTIONS: { value: FormatValue; label: string; icon: typeof Monitor; desc: string; optional?: boolean }[] = [
+  { value: "16:9", label: "16:9 Landscape", icon: Monitor, desc: "1920×1080 Full HD" },
+  { value: "9:16", label: "9:16 Vertical", icon: Smartphone, desc: "1080×1920 Vertical" },
+  { value: "1:1", label: "1:1 Square", icon: Square, desc: "1080×1080 Square", optional: true },
 ];
 
-const QUALITY_OPTIONS = [
-  { value: "high", label: "High", desc: "Production quality, slower" },
+const QUALITY_OPTIONS: { value: string; label: string; desc: string; tag: string; tagColor: string; warning?: string }[] = [
+  {
+    value: "preview",
+    label: "Quick Layout Preview",
+    desc: "2 FPS — fastest render for checking layout and text placement",
+    tag: "FAST",
+    tagColor: "sky",
+    warning: "Not a watchable video — layout check only",
+  },
+  {
+    value: "draft",
+    label: "Draft Video",
+    desc: "12 FPS — watchable internal review version",
+    tag: "REVIEW",
+    tagColor: "amber",
+  },
+  {
+    value: "high",
+    label: "High Quality Export",
+    desc: "24 FPS — final export for posting or client delivery",
+    tag: "FINAL",
+    tagColor: "emerald",
+  },
 ];
+
+const QUALITY_LABEL_MAP: Record<string, string> = {
+  preview: "Layout Preview",
+  draft: "Draft",
+  high: "High Quality",
+};
 
 type StatusKey = "queued" | "rendering" | "complete" | "failed";
 const STATUS_CONFIG: Record<StatusKey, { color: string; icon: React.ElementType; label: string }> = {
@@ -33,7 +63,11 @@ export default function RenderQueue() {
   const projectId = parseInt(params.projectId ?? "0", 10);
   const [, setLocation] = useLocation();
   const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({ scriptId: "", format: "16:9", quality: "high" });
+  const [form, setForm] = useState<{ scriptId: string; formats: FormatValue[]; quality: string }>({
+    scriptId: "",
+    formats: ["16:9", "9:16"],
+    quality: "high",
+  });
 
   const utils = trpc.useUtils();
   const { data: jobs = [], isLoading } = trpc.renderJobs.listByProject.useQuery(
@@ -52,12 +86,13 @@ export default function RenderQueue() {
     { enabled: !!projectId }
   );
 
-  const createMutation = trpc.renderJobs.create.useMutation({
-    onSuccess: () => {
+  const createBatchMutation = trpc.renderJobs.createBatch.useMutation({
+    onSuccess: (result) => {
       utils.renderJobs.listByProject.invalidate({ projectId });
       setShowCreate(false);
-      setForm({ scriptId: "", format: "16:9", quality: "high" });
-      toast.success("Render job queued");
+      setForm({ scriptId: "", formats: ["16:9", "9:16"], quality: "high" });
+      const count = result.count;
+      toast.success(`${count} render job${count > 1 ? "s" : ""} queued`);
     },
     onError: (err: { message: string }) => toast.error(err.message),
   });
@@ -72,13 +107,24 @@ export default function RenderQueue() {
     onError: (err: { message: string }) => toast.error(err.message),
   });
 
+  const toggleFormat = (value: FormatValue) => {
+    setForm(f => {
+      if (f.formats.includes(value)) {
+        if (f.formats.length <= 1) return f;
+        return { ...f, formats: f.formats.filter(v => v !== value) };
+      }
+      return { ...f, formats: [...f.formats, value] };
+    });
+  };
+
   const handleCreate = () => {
     if (!form.scriptId) { toast.error("Select a script"); return; }
-    createMutation.mutate({
+    if (form.formats.length === 0) { toast.error("Select at least one format"); return; }
+    createBatchMutation.mutate({
       projectId,
       scriptId: parseInt(form.scriptId),
-      format: form.format as "16:9" | "9:16" | "1:1",
-      quality: form.quality as "draft" | "high",
+      formats: form.formats,
+      quality: form.quality as "preview" | "draft" | "high",
     });
   };
 
@@ -162,6 +208,8 @@ export default function RenderQueue() {
             const Icon = cfg.icon;
             const formatOpt = FORMAT_OPTIONS.find(f => f.value === job.format);
             const FormatIcon = formatOpt?.icon ?? Film;
+            const qualityLabel = QUALITY_LABEL_MAP[job.quality ?? "high"] ?? job.quality;
+            const isPreview = job.quality === "preview";
 
             return (
               <div key={job.id} className="glass-card p-5">
@@ -180,9 +228,22 @@ export default function RenderQueue() {
                       <span className={`status-badge status-${job.status}`}>{cfg.label}</span>
                       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                         <FormatIcon className="w-3.5 h-3.5" />
-                        {job.format}
+                        {formatOpt?.label ?? job.format}
                       </div>
-                      <span className="text-xs text-muted-foreground capitalize">{job.quality} quality</span>
+                      <span className={cn(
+                        "text-[10px] font-bold px-1.5 py-0.5 rounded-full",
+                        isPreview ? "bg-sky-500/20 text-sky-400" :
+                        job.quality === "draft" ? "bg-amber-500/20 text-amber-400" :
+                        "bg-emerald-500/20 text-emerald-400"
+                      )}>
+                        {qualityLabel}
+                      </span>
+                      {isPreview && (
+                        <span className="text-[10px] text-amber-400/80 flex items-center gap-1">
+                          <AlertCircle className="w-3 h-3" />
+                          Layout only
+                        </span>
+                      )}
                     </div>
 
                     {job.status === "rendering" && (
@@ -247,7 +308,7 @@ export default function RenderQueue() {
 
       {/* Create Dialog */}
       <Dialog open={showCreate} onOpenChange={setShowCreate}>
-        <DialogContent className="bg-card border-border max-w-md">
+        <DialogContent className="bg-card border-border max-w-lg">
           <DialogHeader>
             <DialogTitle>New Render Job</DialogTitle>
           </DialogHeader>
@@ -270,53 +331,100 @@ export default function RenderQueue() {
               </Select>
             </div>
 
+            {/* Multi-format checkboxes */}
             <div className="space-y-1.5">
-              <Label>Output Format</Label>
+              <Label>Export Formats</Label>
+              <p className="text-xs text-muted-foreground">Select one or more. A separate render job is created for each.</p>
               <div className="grid grid-cols-3 gap-2">
                 {FORMAT_OPTIONS.map(opt => {
-                  const Icon = opt.icon;
+                  const FmtIcon = opt.icon;
+                  const checked = form.formats.includes(opt.value);
                   return (
                     <button
                       key={opt.value}
-                      onClick={() => setForm(f => ({ ...f, format: opt.value }))}
-                      className={`p-3 rounded-xl border text-left transition-all ${
-                        form.format === opt.value ? "border-primary bg-primary/10" : "border-border hover:border-primary/30"
-                      }`}
+                      onClick={() => toggleFormat(opt.value)}
+                      className={cn(
+                        "p-3 rounded-xl border text-left transition-all relative",
+                        checked ? "border-primary bg-primary/10" : "border-border hover:border-primary/30"
+                      )}
                     >
-                      <Icon className={`w-5 h-5 mb-1.5 ${form.format === opt.value ? "text-primary" : "text-muted-foreground"}`} />
-                      <p className="text-xs font-semibold">{opt.value}</p>
+                      <div className={cn(
+                        "absolute top-2 right-2 w-4 h-4 rounded border flex items-center justify-center transition-all",
+                        checked ? "bg-primary border-primary" : "border-muted-foreground/40"
+                      )}>
+                        {checked && <Check className="w-3 h-3 text-white" />}
+                      </div>
+                      <FmtIcon className={cn("w-5 h-5 mb-1.5", checked ? "text-primary" : "text-muted-foreground")} />
+                      <p className="text-xs font-semibold">{opt.label}</p>
                       <p className="text-[10px] text-muted-foreground">{opt.desc}</p>
+                      {opt.optional && <p className="text-[9px] text-muted-foreground/60 italic mt-0.5">Optional</p>}
                     </button>
                   );
                 })}
               </div>
             </div>
 
+            {/* Quality radio cards */}
             <div className="space-y-1.5">
-              <Label>Quality</Label>
+              <Label>Render Quality</Label>
               <div className="space-y-2">
-                {QUALITY_OPTIONS.map(opt => (
-                  <button
-                    key={opt.value}
-                    onClick={() => setForm(f => ({ ...f, quality: opt.value }))}
-                    className={`w-full p-3 rounded-xl border text-left flex items-center gap-3 transition-all ${
-                      form.quality === opt.value ? "border-primary bg-primary/10" : "border-border hover:border-primary/30"
-                    }`}
-                  >
-                    <div className={`w-3 h-3 rounded-full border-2 ${form.quality === opt.value ? "border-primary bg-primary" : "border-muted-foreground"}`} />
-                    <div>
-                      <p className="text-sm font-semibold">{opt.label}</p>
-                      <p className="text-xs text-muted-foreground">{opt.desc}</p>
-                    </div>
-                  </button>
-                ))}
+                {QUALITY_OPTIONS.map(opt => {
+                  const active = form.quality === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      onClick={() => setForm(f => ({ ...f, quality: opt.value }))}
+                      className={cn(
+                        "w-full p-3 rounded-xl border text-left flex flex-col gap-1 transition-all",
+                        active
+                          ? opt.tagColor === "sky" ? "border-sky-500/60 bg-sky-500/10"
+                          : opt.tagColor === "amber" ? "border-amber-500/60 bg-amber-500/10"
+                          : "border-emerald-500/60 bg-emerald-500/10"
+                          : "border-border hover:border-white/20"
+                      )}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div className={cn(
+                          "w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0",
+                          active
+                            ? opt.tagColor === "sky" ? "border-sky-400 bg-sky-400"
+                            : opt.tagColor === "amber" ? "border-amber-400 bg-amber-400"
+                            : "border-emerald-400 bg-emerald-400"
+                            : "border-muted-foreground/40"
+                        )}>
+                          {active && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-semibold">{opt.label}</p>
+                          <span className={cn(
+                            "text-[9px] font-bold px-1.5 py-0.5 rounded-full",
+                            opt.tagColor === "sky" ? "bg-sky-500/20 text-sky-400"
+                            : opt.tagColor === "amber" ? "bg-amber-500/20 text-amber-400"
+                            : "bg-emerald-500/20 text-emerald-400"
+                          )}>{opt.tag}</span>
+                        </div>
+                      </div>
+                      <p className="text-xs text-muted-foreground ml-6">{opt.desc}</p>
+                      {opt.warning && active && (
+                        <div className="flex items-center gap-2 text-xs text-amber-400 bg-amber-500/10 rounded-lg px-3 py-1.5 mt-1 ml-6">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          {opt.warning}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowCreate(false)}>Cancel</Button>
-            <Button onClick={handleCreate} disabled={createMutation.isPending || scripts.length === 0} className="bg-primary hover:bg-primary/90 text-primary-foreground">
-              {createMutation.isPending ? "Queuing..." : "Queue Render"}
+            <Button
+              onClick={handleCreate}
+              disabled={createBatchMutation.isPending || scripts.length === 0 || form.formats.length === 0}
+              className="bg-primary hover:bg-primary/90 text-primary-foreground"
+            >
+              {createBatchMutation.isPending ? "Queuing..." : `Queue ${form.formats.length} Render${form.formats.length > 1 ? "s" : ""}`}
             </Button>
           </DialogFooter>
         </DialogContent>

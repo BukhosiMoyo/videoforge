@@ -29,7 +29,7 @@ export const renderJobsRouter = router({
         voiceId: z.string().optional(),
         voiceSpeed: z.number().min(0.5).max(2.0).default(1.0),
         format: z.enum(["16:9", "9:16", "1:1"]).default("16:9"),
-        quality: z.enum(["draft", "high"]).default("high"),
+        quality: z.enum(["preview", "draft", "high"]).default("high"),
         presenterId: z.number().optional(),
         avatarEngine: z.enum(["animated", "sadtalker", "heygen"]).default("animated"),
         theme: z.enum(["agency", "tech", "cinematic", "bold", "educational", "neon", "minimal", "auto"]).default("auto"),
@@ -41,7 +41,7 @@ export const renderJobsRouter = router({
         ...input,
         voiceId: input.voiceId || "am_liam",
         voiceSpeed: input.voiceSpeed ?? 1.0,
-        quality: "high",
+        quality: input.quality,
         websiteUrl: input.websiteUrl || undefined,
         userId: ctx.user.id,
         status: "queued",
@@ -58,6 +58,53 @@ export const renderJobsRouter = router({
         simulateRenderJobProgress(insertId, 0);
       }
       return result;
+    }),
+
+  createBatch: protectedProcedure
+    .input(
+      z.object({
+        projectId: z.number(),
+        scriptId: z.number(),
+        voiceId: z.string().optional(),
+        voiceSpeed: z.number().min(0.5).max(2.0).default(1.0),
+        formats: z.array(z.enum(["16:9", "9:16", "1:1"])).min(1).max(3),
+        quality: z.enum(["preview", "draft", "high"]).default("high"),
+        presenterId: z.number().optional(),
+        avatarEngine: z.enum(["animated", "sadtalker", "heygen"]).default("animated"),
+        theme: z.enum(["agency", "tech", "cinematic", "bold", "educational", "neon", "minimal", "auto"]).default("auto"),
+        websiteUrl: z.string().url().optional().or(z.literal("")),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { formats, ...shared } = input;
+      const jobIds: number[] = [];
+
+      for (const format of formats) {
+        const result = await createRenderJob({
+          ...shared,
+          format,
+          voiceId: shared.voiceId || "am_liam",
+          voiceSpeed: shared.voiceSpeed ?? 1.0,
+          quality: shared.quality,
+          websiteUrl: shared.websiteUrl || undefined,
+          userId: ctx.user.id,
+          status: "queued",
+          currentStage: "queued",
+          stageMessage: "Waiting in queue...",
+          progress: 0,
+          estimatedCompletionSeconds: 180,
+        });
+
+        const insertId = (result as unknown as { insertId: number }[])[0]?.insertId
+          ?? (result as unknown as { insertId: number }).insertId;
+
+        if (insertId) {
+          jobIds.push(insertId);
+          simulateRenderJobProgress(insertId, 0);
+        }
+      }
+
+      return { jobIds, count: jobIds.length };
     }),
 
   updateProgress: protectedProcedure
@@ -106,7 +153,7 @@ export const renderJobsRouter = router({
         voiceId: original.voiceId ?? "am_liam",
         voiceSpeed: original.voiceSpeed ?? 1.0,
         format: (original.format ?? "16:9") as "16:9" | "9:16" | "1:1",
-        quality: "high",
+        quality: (original.quality ?? "high") as "preview" | "draft" | "high",
         status: "queued",
         currentStage: "queued",
         stageMessage: "Waiting in queue...",

@@ -49,6 +49,9 @@ interface Props {
 
 type IdeaSource = "scratch" | "roadmap";
 
+type FormatValue = "16:9" | "9:16" | "1:1";
+type QualityValue = "preview" | "draft" | "high";
+
 interface WizardData {
   ideaSource: IdeaSource;
   roadmapPageId: number | null;
@@ -66,8 +69,8 @@ interface WizardData {
   avatarEngine: "animated" | "sadtalker" | "heygen";
   theme: "agency" | "tech" | "cinematic" | "bold" | "educational" | "neon" | "minimal" | "auto";
   websiteUrl: string;
-  format: "16:9" | "9:16" | "1:1";
-  quality: "draft" | "high";
+  formats: FormatValue[];
+  quality: QualityValue;
 }
 
 const INITIAL_DATA: WizardData = {
@@ -87,7 +90,7 @@ const INITIAL_DATA: WizardData = {
   avatarEngine: "animated",
   theme: "auto",
   websiteUrl: "",
-  format: "16:9",
+  formats: ["16:9", "9:16"],
   quality: "high",
 };
 
@@ -107,14 +110,35 @@ const LENGTH_PRESETS = [
   { value: 180, label: "3m",   sub: "Full pitch" },
 ];
 
-const FORMAT_OPTIONS = [
-  { value: "16:9", label: "16:9", desc: "YouTube / Website", icon: Monitor },
-  { value: "9:16", label: "9:16", desc: "Reels / TikTok",    icon: Smartphone },
-  { value: "1:1",  label: "1:1",  desc: "Square / LinkedIn", icon: Square },
+const FORMAT_OPTIONS: { value: FormatValue; label: string; desc: string; icon: typeof Monitor; optional?: boolean }[] = [
+  { value: "16:9", label: "16:9 Landscape", desc: "YouTube / Website",   icon: Monitor },
+  { value: "9:16", label: "9:16 Vertical",  desc: "Reels / TikTok / Shorts", icon: Smartphone },
+  { value: "1:1",  label: "1:1 Square",     desc: "LinkedIn / Feed",    icon: Square, optional: true },
 ];
 
-const QUALITY_OPTIONS = [
-  { value: "high",  label: "High",  desc: "Production quality, slower" },
+const QUALITY_OPTIONS: { value: QualityValue; label: string; desc: string; tag: string; tagColor: string; warning?: string }[] = [
+  {
+    value: "preview",
+    label: "Quick Layout Preview",
+    desc: "2 FPS — fastest render for checking layout and text placement",
+    tag: "FAST",
+    tagColor: "sky",
+    warning: "Not a watchable video — layout check only",
+  },
+  {
+    value: "draft",
+    label: "Draft Video",
+    desc: "12 FPS — watchable internal review version",
+    tag: "REVIEW",
+    tagColor: "amber",
+  },
+  {
+    value: "high",
+    label: "High Quality Export",
+    desc: "24 FPS — final export for posting or client delivery",
+    tag: "FINAL",
+    tagColor: "emerald",
+  },
 ];
 
 const THEME_OPTIONS = [
@@ -182,9 +206,10 @@ export default function CreateVideoWizard({ open, onOpenChange, projectId }: Pro
     },
   });
 
-  const createRenderJobMutation = trpc.renderJobs.create.useMutation({
-    onSuccess: () => {
-      toast.success("Render job queued! Check the Render Queue for progress.");
+  const createBatchMutation = trpc.renderJobs.createBatch.useMutation({
+    onSuccess: (result) => {
+      const count = result.count;
+      toast.success(`${count} render job${count > 1 ? "s" : ""} queued! Check the Render Queue for progress.`);
       utils.renderJobs.listByProject.invalidate({ projectId });
       onOpenChange(false);
       setLocation(`/projects/${projectId}/render`);
@@ -249,12 +274,16 @@ export default function CreateVideoWizard({ open, onOpenChange, projectId }: Pro
       toast.error("No script found — please go back and generate one");
       return;
     }
-    createRenderJobMutation.mutate({
+    if (data.formats.length === 0) {
+      toast.error("Select at least one output format");
+      return;
+    }
+    createBatchMutation.mutate({
       projectId,
       scriptId: data.scriptId,
       voiceId: data.voiceId || undefined,
       voiceSpeed: data.voiceSpeed,
-      format: data.format,
+      formats: data.formats,
       quality: data.quality,
       presenterId: data.presenterId ?? undefined,
       avatarEngine: data.avatarEngine,
@@ -350,7 +379,7 @@ export default function CreateVideoWizard({ open, onOpenChange, projectId }: Pro
                   step === 4 ? handleStep4Next :
                   goNext
                 }
-                disabled={isGenerating || createRenderJobMutation.isPending}
+                disabled={isGenerating || createBatchMutation.isPending}
                 className="gap-1.5 bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white border-0"
               >
                 {isGenerating ? (
@@ -376,10 +405,10 @@ export default function CreateVideoWizard({ open, onOpenChange, projectId }: Pro
               <Button
                 size="sm"
                 onClick={handleQueueRender}
-                disabled={createRenderJobMutation.isPending || !data.scriptId}
+                disabled={createBatchMutation.isPending || !data.scriptId || data.formats.length === 0}
                 className="gap-1.5 bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white border-0"
               >
-                {createRenderJobMutation.isPending ? (
+                {createBatchMutation.isPending ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
                     Queuing...
@@ -818,11 +847,21 @@ function Step5Render({ data, update }: {
   data: WizardData;
   update: (p: Partial<WizardData>) => void;
 }) {
+  const toggleFormat = (value: FormatValue) => {
+    const current = data.formats;
+    if (current.includes(value)) {
+      if (current.length <= 1) return; // must keep at least one
+      update({ formats: current.filter(f => f !== value) });
+    } else {
+      update({ formats: [...current, value] });
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div>
         <h3 className="font-bold text-lg">Ready to render</h3>
-        <p className="text-sm text-muted-foreground mt-1">Choose your visual theme and output format, then queue the render.</p>
+        <p className="text-sm text-muted-foreground mt-1">Choose your visual theme, output formats, and render quality.</p>
       </div>
 
       {/* Summary */}
@@ -890,48 +929,89 @@ function Step5Render({ data, update }: {
         />
       </div>
 
-      {/* Format */}
+      {/* Export Formats — multi-select checkboxes */}
       <div className="space-y-2.5">
-        <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Output Format</Label>
+        <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Export Formats</Label>
+        <p className="text-xs text-muted-foreground -mt-1">Select one or more. A separate render job is created for each.</p>
         <div className="grid grid-cols-3 gap-2">
           {FORMAT_OPTIONS.map(opt => {
             const Icon = opt.icon;
-            const active = data.format === opt.value;
+            const checked = data.formats.includes(opt.value);
             return (
               <button
                 key={opt.value}
-                onClick={() => update({ format: opt.value as "16:9" | "9:16" | "1:1" })}
+                onClick={() => toggleFormat(opt.value)}
                 className={cn(
-                  "p-3 rounded-xl border flex flex-col items-center gap-1.5 transition-all",
-                  active ? "border-rose-500/60 bg-rose-500/10 shadow-md shadow-rose-500/10" : "border-border/50 hover:border-rose-500/30"
+                  "p-3 rounded-xl border flex flex-col items-center gap-1.5 transition-all relative",
+                  checked ? "border-rose-500/60 bg-rose-500/10 shadow-md shadow-rose-500/10" : "border-border/50 hover:border-rose-500/30"
                 )}
               >
-                <Icon className={cn("w-5 h-5", active ? "text-rose-400" : "text-muted-foreground")} />
-                <span className={cn("font-bold text-sm", active ? "text-rose-300" : "text-foreground")}>{opt.label}</span>
+                {/* Checkbox indicator */}
+                <div className={cn(
+                  "absolute top-2 right-2 w-4 h-4 rounded border flex items-center justify-center transition-all",
+                  checked ? "bg-rose-500 border-rose-500" : "border-muted-foreground/40"
+                )}>
+                  {checked && <Check className="w-3 h-3 text-white" />}
+                </div>
+                <Icon className={cn("w-5 h-5", checked ? "text-rose-400" : "text-muted-foreground")} />
+                <span className={cn("font-bold text-sm", checked ? "text-rose-300" : "text-foreground")}>{opt.label}</span>
                 <span className="text-[10px] text-muted-foreground text-center">{opt.desc}</span>
+                {opt.optional && <span className="text-[9px] text-muted-foreground/60 italic">Optional</span>}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Quality */}
+      {/* Render Quality — radio cards */}
       <div className="space-y-2.5">
         <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Render Quality</Label>
-        <div className="grid grid-cols-1 gap-2">
+        <div className="space-y-2">
           {QUALITY_OPTIONS.map(opt => {
             const active = data.quality === opt.value;
             return (
               <button
                 key={opt.value}
-                onClick={() => update({ quality: opt.value as "draft" | "high" })}
+                onClick={() => update({ quality: opt.value })}
                 className={cn(
-                  "p-3.5 rounded-xl border text-left transition-all",
-                  active ? "border-rose-500/60 bg-rose-500/10" : "border-border/50 hover:border-rose-500/30"
+                  "w-full p-3.5 rounded-xl border text-left transition-all",
+                  active
+                    ? opt.tagColor === "sky" ? "border-sky-500/60 bg-sky-500/10 shadow-md shadow-sky-500/10"
+                    : opt.tagColor === "amber" ? "border-amber-500/60 bg-amber-500/10 shadow-md shadow-amber-500/10"
+                    : "border-emerald-500/60 bg-emerald-500/10 shadow-md shadow-emerald-500/10"
+                    : "border-border/50 hover:border-white/20"
                 )}
               >
-                <p className={cn("font-semibold text-sm", active ? "text-rose-300" : "text-foreground")}>{opt.label}</p>
-                <p className="text-xs text-muted-foreground mt-0.5">{opt.desc}</p>
+                <div className="flex items-center gap-2.5">
+                  <div className={cn(
+                    "w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0",
+                    active
+                      ? opt.tagColor === "sky" ? "border-sky-400 bg-sky-400"
+                      : opt.tagColor === "amber" ? "border-amber-400 bg-amber-400"
+                      : "border-emerald-400 bg-emerald-400"
+                      : "border-muted-foreground/40"
+                  )}>
+                    {active && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
+                  </div>
+                  <div className="flex-1">
+                    <div className="flex items-center gap-2">
+                      <p className={cn("font-semibold text-sm", active ? "text-foreground" : "text-foreground")}>{opt.label}</p>
+                      <span className={cn(
+                        "text-[9px] font-bold px-1.5 py-0.5 rounded-full",
+                        opt.tagColor === "sky" ? "bg-sky-500/20 text-sky-400"
+                        : opt.tagColor === "amber" ? "bg-amber-500/20 text-amber-400"
+                        : "bg-emerald-500/20 text-emerald-400"
+                      )}>{opt.tag}</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-0.5">{opt.desc}</p>
+                  </div>
+                </div>
+                {opt.warning && active && (
+                  <div className="mt-2.5 flex items-center gap-2 text-xs text-amber-400 bg-amber-500/10 rounded-lg px-3 py-2">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    {opt.warning}
+                  </div>
+                )}
               </button>
             );
           })}
