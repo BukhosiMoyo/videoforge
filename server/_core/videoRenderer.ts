@@ -161,6 +161,9 @@ type BeatRenderingSceneMetadata = {
 type BeatRenderingMetadata = {
   enabled: boolean;
   scenesUsed: number;
+  beatHandoffMode?: "strict";
+  maxSimultaneousVisibleTextGroups?: number;
+  overlapPolicy?: "none" | "minimal";
   scenes: BeatRenderingSceneMetadata[];
 };
 
@@ -1114,11 +1117,11 @@ function generateBeatAwareSceneHTML(
   .format-9-16 .media-panel:not(.full-soft) { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.12)}px; height:${Math.round(height * 0.42)}px; bottom:auto; border-radius:${Math.round(width * 0.04)}px; }
   .format-9-16 .media-panel.card-focus { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.12)}px; height:${Math.round(height * 0.42)}px; }
   .format-9-16 .content, .format-9-16.layout-image-card-focus .content, .format-9-16.layout-clean-stat-card .content, .format-9-16.layout-comment-focus .content, .format-9-16.layout-cta-focus .content { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.56)}px; bottom:${Math.round(height * 0.12)}px; align-items:center; text-align:center; }
-  .format-9-16 .beat-copy-block { width:auto; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.18)}px; text-align:center; border-radius:${Math.round(width * 0.03)}px; padding:${Math.round(width * 0.04)}px; }
-  .format-9-16 .beat-copy-block strong { font-size:${Math.round(width * 0.05)}px; }
-  .format-9-16 .beat-support, .format-9-16.layout-clean-stat-card .beat-support, .format-9-16.layout-comment-focus .beat-support, .format-9-16.layout-cta-focus .beat-support { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.6)}px; text-align:center; border-radius:${Math.round(width * 0.03)}px; padding:${Math.round(width * 0.04)}px; }
-  .format-9-16 .beat-support strong { font-size:${Math.round(width * 0.04)}px; }
-  .format-9-16 .beat-support span, .format-9-16 .beat-support em { font-size:${Math.round(width * 0.026)}px; }
+  .format-9-16 .beat-copy-block { width:auto; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.18)}px; text-align:center; border-radius:${Math.round(width * 0.03)}px; padding:${Math.round(width * 0.05)}px; background:rgba(5,7,12,.99); border:2px solid rgba(255,255,255,.18); }
+  .format-9-16 .beat-copy-block strong { font-size:${Math.round(width * 0.058)}px; line-height:1.05; }
+  .format-9-16 .beat-support, .format-9-16.layout-clean-stat-card .beat-support, .format-9-16.layout-comment-focus .beat-support, .format-9-16.layout-cta-focus .beat-support { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.6)}px; text-align:center; border-radius:${Math.round(width * 0.03)}px; padding:${Math.round(width * 0.05)}px; }
+  .format-9-16 .beat-support strong { font-size:${Math.round(width * 0.048)}px; }
+  .format-9-16 .beat-support span, .format-9-16 .beat-support em { font-size:${Math.round(width * 0.028)}px; }
   .format-9-16 .footer { left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.04)}px; font-size:${Math.round(small * 1.2)}px; }
 
   /* Format Overrides for Square (1:1) */
@@ -1130,7 +1133,7 @@ function generateBeatAwareSceneHTML(
 
   @keyframes mediaShift { 0% { transform:scale(1.03) translate3d(0,0,0); } 100% { transform:scale(1.08) translate3d(-1%,.6%,0); } }
   @keyframes copyIn { from { opacity:0; transform:translateY(24px); } to { opacity:1; transform:translateY(0); } }
-  @keyframes beatPhase { 0% { opacity:0; transform:translateY(24px) scale(.985); } 14% { opacity:1; transform:translateY(0) scale(1); } 74% { opacity:1; transform:translateY(0) scale(1); } 100% { opacity:0; transform:translateY(-18px) scale(.985); } }
+  @keyframes beatPhase { 0% { opacity:0; transform:translateY(16px) scale(.98); } 10% { opacity:1; transform:translateY(0) scale(1); } 60% { opacity:1; transform:translateY(0) scale(1); } 70% { opacity:0; transform:translateY(-14px) scale(.98); pointer-events:none; } 100% { opacity:0; transform:translateY(-14px) scale(.98); pointer-events:none; } }
   @keyframes barPulse { from { transform:scaleY(.72); opacity:.75; } to { transform:scaleY(1); opacity:1; } }
 </style></head>
 <body>
@@ -1485,7 +1488,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     "1:1": { width: 1080, height: 1080 },
   };
   const { width, height } = dimensions[format];
-  const fps = options.quality === "preview" ? 2 : options.quality === "draft" ? 12 : 24;
+  const fps = options.quality === "preview" ? 2 : options.quality === "draft" ? 12 : 30;
 
   if (timings) {
     timings.renderConfig = {
@@ -1669,6 +1672,9 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
   const beatRenderingMetadata: BeatRenderingMetadata = {
     enabled: ENV.useBeatRendering,
     scenesUsed: 0,
+    beatHandoffMode: "strict",
+    maxSimultaneousVisibleTextGroups: 1,
+    overlapPolicy: "minimal",
     scenes: [],
   };
 
