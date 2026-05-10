@@ -44,6 +44,9 @@ export const projectsRouter = router({
         targetAudience: z.string().optional(),
         conversionGoal: z.string().optional(),
         description: z.string().optional(),
+        musicMood: z.enum(["cinematic", "uplifting", "corporate", "motivational", "tech", "minimal"]).optional(),
+        defaultFormats: z.array(z.string()).optional(),
+        defaultRenderQuality: z.enum(["preview", "draft", "high"]).optional(),
       })
     )
     .mutation(({ ctx, input }) =>
@@ -71,6 +74,9 @@ export const projectsRouter = router({
         targetAudience: z.string().optional(),
         conversionGoal: z.string().optional(),
         description: z.string().optional(),
+        musicMood: z.enum(["cinematic", "uplifting", "corporate", "motivational", "tech", "minimal"]).optional(),
+        defaultFormats: z.array(z.string()).optional(),
+        defaultRenderQuality: z.enum(["preview", "draft", "high"]).optional(),
         status: z.enum(["active", "archived"]).optional(),
       })
     )
