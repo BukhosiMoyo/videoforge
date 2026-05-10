@@ -86,7 +86,7 @@ export default function ProjectOverview() {
   ];
 
   return (
-    <div className="p-8 max-w-6xl space-y-8">
+    <div className="p-6 md:p-8 space-y-6 max-w-6xl mx-auto">
       {/* Project header */}
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-4">

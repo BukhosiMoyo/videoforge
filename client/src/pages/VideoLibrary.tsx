@@ -3,7 +3,7 @@ import { trpc } from "@/lib/trpc";
 import {
   Film, Download, Trash2, Play, X, Monitor, Smartphone,
   Square, Search, Clock, HardDrive, Calendar, Clapperboard,
-  FileText, ChevronDown, ChevronUp,
+  FileText, ChevronDown, ChevronUp, LayoutGrid, List
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -141,6 +141,7 @@ export default function VideoLibrary() {
   const [search, setSearch] = useState("");
   const [selectedVideo, setSelectedVideo] = useState<Video | null>(null);
   const [filterFormat, setFilterFormat] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
   const utils = trpc.useUtils();
   const { data: videos = [], isLoading } = trpc.videos.listByProject.useQuery(
@@ -179,7 +180,7 @@ export default function VideoLibrary() {
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-7xl mx-auto">
+    <div className="p-6 md:p-8 space-y-6 max-w-6xl mx-auto">
       {/* Header */}
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Video Library</h1>
@@ -212,16 +213,30 @@ export default function VideoLibrary() {
             </button>
           ))}
         </div>
+        <div className="flex bg-muted/50 p-1 rounded-lg">
+          <button
+            onClick={() => setViewMode("grid")}
+            className={`p-1.5 rounded-md transition-colors ${viewMode === "grid" ? "bg-background shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+          >
+            <LayoutGrid className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => setViewMode("list")}
+            className={`p-1.5 rounded-md transition-colors ${viewMode === "list" ? "bg-background shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+          >
+            <List className="w-4 h-4" />
+          </button>
+        </div>
         <span className="text-xs text-muted-foreground ml-auto">
           {filtered.length} video{filtered.length !== 1 ? "s" : ""}
         </span>
       </div>
 
-      {/* Grid */}
+      {/* Grid / List */}
       {isLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        <div className={viewMode === "grid" ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4" : "flex flex-col gap-3"}>
           {[...Array(4)].map((_, i) => (
-            <div key={i} className="h-64 shimmer rounded-xl" />
+            <div key={i} className={`shimmer rounded-xl ${viewMode === "grid" ? "h-64" : "h-32"}`} />
           ))}
         </div>
       ) : filtered.length === 0 ? (
@@ -241,21 +256,18 @@ export default function VideoLibrary() {
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        <div className={viewMode === "grid" ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4" : "flex flex-col gap-3"}>
           {filtered.map(video => {
             const FormatIcon = FORMAT_ICONS[video.format ?? "16:9"] ?? Film;
             const hasFile = !!(video.localPath || video.storageKey);
 
             return (
-              <div key={video.id} className="glass-card overflow-hidden group flex flex-col">
+              <div key={video.id} className={`glass-card overflow-hidden group flex ${viewMode === "grid" ? "flex-col" : "flex-row h-36"}`}>
                 {/* Thumbnail / Preview area */}
                 <div
-                  className="relative bg-muted cursor-pointer flex-shrink-0"
+                  className={`relative bg-muted cursor-pointer flex-shrink-0 ${viewMode === "list" ? "w-48 sm:w-64 h-full" : ""}`}
                   style={{
-                    aspectRatio:
-                      video.format === "9:16" ? "9/16"
-                      : video.format === "1:1" ? "1/1"
-                      : "16/9",
+                    aspectRatio: viewMode === "grid" ? "16/9" : undefined,
                   }}
                   onClick={() => setSelectedVideo(video)}
                 >
@@ -300,9 +312,9 @@ export default function VideoLibrary() {
                 </div>
 
                 {/* Card body */}
-                <div className="p-3 space-y-3 flex flex-col flex-1">
+                <div className="p-3 sm:p-4 space-y-3 flex flex-col flex-1 min-w-0">
                   <div>
-                    <p className="font-semibold text-sm leading-snug line-clamp-2">{video.title}</p>
+                    <p className="font-semibold text-sm leading-snug truncate">{video.title}</p>
                     <p className="text-xs text-muted-foreground mt-0.5">
                       {video.createdAt
                         ? formatDistanceToNow(new Date(video.createdAt), { addSuffix: true })
@@ -318,7 +330,7 @@ export default function VideoLibrary() {
                   )}
 
                   {/* Action buttons — always visible */}
-                  <div className="flex gap-2 mt-auto pt-1">
+                  <div className={`flex gap-2 mt-auto pt-1 ${viewMode === "list" ? "max-w-md" : ""}`}>
                     <Button
                       variant="default"
                       size="sm"

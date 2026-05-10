@@ -386,7 +386,7 @@ export default function ScriptEditor() {
 
       {/* ── Content ── */}
       <div className="flex-1 overflow-auto">
-        <div className="p-6 max-w-5xl mx-auto space-y-4">
+        <div className="p-6 md:p-8 space-y-6 max-w-6xl mx-auto">
 
           {/* AI Generate (empty state) */}
           {scenes.length === 0 && (

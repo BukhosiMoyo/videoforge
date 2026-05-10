@@ -45,7 +45,7 @@ export default function Dashboard() {
   const hasProjects = projects && projects.length > 0;
 
   return (
-    <div className={hasProjects ? "p-8 max-w-6xl" : "flex flex-col min-h-screen"}>
+    <div className={hasProjects ? "p-6 md:p-8 space-y-6 max-w-6xl mx-auto" : "flex flex-col min-h-screen"}>
       {/* Header — only shown when projects exist */}
       {hasProjects && (
         <div className="flex items-center justify-between mb-8">

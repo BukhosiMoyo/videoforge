@@ -326,7 +326,7 @@ export default function ProjectSettings() {
   // ── Render ──────────────────────────────────────────────────────────────────
 
   return (
-    <div className="p-8 max-w-2xl space-y-6">
+    <div className="p-6 md:p-8 space-y-6 max-w-6xl mx-auto">
       <div className="flex items-center gap-3 mb-2">
         <Button
           variant="ghost"
