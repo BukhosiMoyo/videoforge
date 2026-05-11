@@ -4,4 +4,6 @@
  */
 
 export type * from "../drizzle/schema";
+export type * from "./roadmap";
+export * from "./roadmap";
 export * from "./_core/errors";

@@ -18,7 +18,7 @@ Requirements:
 - Use VisualStrategy to preserve full-video cohesion.
 - Avoid repeated queries across the video.
 - Keep every query practical for stock search.
-- For AI, automation, software, marketing, and business topics, prefer real human/business context over abstract tech visuals. Do not request neon waves, particles, digital tunnels, or generic AI backgrounds unless explicitly requested.
+- For software, service, product, education, healthcare, property, and commerce topics, prefer real human or product context over abstract visuals. Do not request neon waves, particles, digital tunnels, or generic AI backgrounds unless explicitly requested.
 Avoid shallow queries:
 - business meeting
 - office team
@@ -27,11 +27,11 @@ Avoid shallow queries:
 - professional people
 
 Prefer richer queries:
-- business owner checking phone notifications at desk
+- customer checking phone notifications at desk
 - close up hands planning content calendar
 - analytics dashboard reflection on laptop screen
-- small business owner reviewing leads on phone
-- creative strategist reviewing social campaign calendar
+- customer reviewing appointment details on phone
+- team reviewing a project calendar
 
 Safe zone guidance:
 - Use `left`, `right`, `top`, `bottom`, or `center` only when the composition needs that area open or focused.
@@ -41,4 +41,3 @@ Asset type guidance:
 - Prefer `video` when motion would help the beat feel alive.
 - Prefer `photo` when the beat needs a crisp, readable moment for overlays.
 - Use `either` when both would work.
-

@@ -176,6 +176,8 @@ export type InsertVideo = typeof videos.$inferInsert;
 
 // ─── Roadmap Pages ───────────────────────────────────────────────────────────
 
+export type RoadmapRecommendedFormat = "16:9" | "9:16" | "1:1";
+
 export const roadmapPages = mysqlTable("roadmapPages", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull(),
@@ -187,6 +189,12 @@ export const roadmapPages = mysqlTable("roadmapPages", {
   scriptStatus: mysqlEnum("scriptStatus", ["none", "draft", "approved"]).default("none"),
   renderStatus: mysqlEnum("renderStatus", ["none", "queued", "rendering", "complete"]).default("none"),
   videoId: int("videoId"),
+  videoGoal: text("videoGoal"),
+  audience: text("audience"),
+  priorityLevel: mysqlEnum("priorityLevel", ["high", "medium", "low"]),
+  recommendedFormats: json("recommendedFormats").$type<RoadmapRecommendedFormat[]>(),
+  source: mysqlEnum("source", ["website", "ideas", "manual"]),
+  reason: text("reason"),
   notes: text("notes"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),

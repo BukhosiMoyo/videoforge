@@ -32,6 +32,7 @@ import { writeMusicMetadata } from "./musicMetadata.js";
 import { generateBeatPlans, writeBeatPlansMetadata, type BeatPlan } from "./beatPlans.js";
 import { generateBeatCopyPlans, writeBeatCopyMetadata, type BeatCopyPlan } from "./beatCopy.js";
 import { generateMediaNeeds, writeMediaNeedsMetadata } from "./mediaNeeds.js";
+import { buildProjectVideoContext, type ProjectVideoContext } from "./projectContext.js";
 import {
   createEmptyMediaSelectionMemory,
   createMediaSelectionPlanFromNeeds,
@@ -124,6 +125,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
     let projectTone: string | null | undefined;
     let targetAudience: string | null | undefined;
     let conversionGoal: string | null | undefined;
+    let projectContext: ProjectVideoContext | undefined;
     let visualStrategy: VisualStrategy | null = null;
     let sceneMemory: SceneMemory = createEmptySceneMemory();
     let selectedMediaAssetsForRender: SelectedMediaAsset[] = [];
@@ -135,6 +137,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
       const { getProjectById } = await import("../db");
       const project = await getProjectById(job.projectId);
       if (project) {
+        projectContext = await buildProjectVideoContext(job.projectId, job.userId).catch(() => undefined);
         projectName = project.name;
         brandPrimary = project.brandPrimary ?? undefined;
         brandSecondary = project.brandSecondary ?? undefined;
@@ -183,6 +186,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
         targetAudience,
         conversionGoal,
         scenes,
+        projectContext,
       });
       timings.visualStrategyMs += elapsedMs(visualStrategyStart);
       timings.llmPlanningMs += timings.visualStrategyMs;
@@ -411,6 +415,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
       beatCopyPlans: beatCopyPlansForRender,
       timings,
       backgroundMusic: backgroundMusic || undefined,
+      projectContext,
       onProgress: async (progress: number, stage: string, message: string) => {
         const stageMap: Record<string, string> = {
           synthesizing_voice: "synthesizing_voice",

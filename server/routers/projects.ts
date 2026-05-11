@@ -1,8 +1,6 @@
 import { z } from "zod";
 import { protectedProcedure, router } from "../_core/trpc";
 import { invokeLLM } from "../_core/llm";
-import https from "https";
-import http from "http";
 import {
   createProject,
   deleteProject,
@@ -10,6 +8,11 @@ import {
   getProjects,
   updateProject,
 } from "../db";
+import {
+  buildProjectVideoContext,
+  formatProjectContextForPrompt,
+} from "../_core/projectContext";
+import { fetchSitemapUrls } from "../_core/roadmapBuilder";
 
 const socialLinkSchema = z.object({
   platform: z.enum(["facebook", "instagram", "linkedin", "tiktok", "youtube", "x", "other"]),
@@ -111,54 +114,29 @@ export const projectsRouter = router({
 
   suggestVideoIdeas: protectedProcedure
     .input(z.object({ projectId: z.number() }))
-    .mutation(async ({ input }) => {
-      const project = await getProjectById(input.projectId);
-      if (!project) throw new Error("Project not found");
+    .mutation(async ({ ctx, input }) => {
+      const projectContext = await buildProjectVideoContext(input.projectId, ctx.user.id);
 
-      const websiteUrl = (project.websiteUrl ?? "").trim();
-
-      // Try to fetch sitemap.xml and extract page URLs
       let sitemapPages: string[] = [];
-      if (websiteUrl) {
-        try {
-          const sitemapUrl = websiteUrl.replace(/\/$/, "") + "/sitemap.xml";
-          const sitemapXml = await new Promise<string>((resolve, reject) => {
-            const client = sitemapUrl.startsWith("https") ? https : http;
-            const req = client.get(sitemapUrl, { headers: { "User-Agent": "VideoForge/1.0" } }, (res) => {
-              let data = "";
-              res.on("data", (chunk: Buffer) => { data += chunk.toString(); });
-              res.on("end", () => resolve(data));
-            });
-            req.on("error", reject);
-            req.setTimeout(5000, () => { req.destroy(); reject(new Error("timeout")); });
-          });
-          // Extract <loc> URLs from sitemap
-          const locMatches = sitemapXml.match(/<loc>([^<]+)<\/loc>/g) ?? [];
-          sitemapPages = locMatches
-            .map(m => m.replace(/<\/?loc>/g, "").trim())
-            .filter(u => !u.includes(".xml") && !u.includes(".png") && !u.includes(".jpg"))
-            .slice(0, 40); // cap at 40 pages to keep prompt manageable
-        } catch {
-          // Silently fall back to URL-only suggestions
-        }
+      if (projectContext.websiteUrl) {
+        sitemapPages = await fetchSitemapUrls(projectContext.websiteUrl).catch(() => []);
       }
 
       const sitemapContext = sitemapPages.length > 0
         ? `\n\nActual pages found in sitemap:\n${sitemapPages.map(u => `- ${u}`).join("\n")}`
         : "";
 
-      const prompt = `You are a video content strategist. A digital agency called "${project.name}" has a website at ${websiteUrl || "(no URL provided)"}.
+      const prompt = `You are a video content strategist. Suggest video ideas for the current project using only the project context below.
 
-Their target audience: ${project.targetAudience ?? "business owners"}
-Their conversion goal: ${project.conversionGoal ?? "book a discovery call"}
-Tone: ${project.tone ?? "professional"}${sitemapContext}
+${formatProjectContextForPrompt(projectContext)}${sitemapContext}
 
-Suggest 6 high-priority website pages that would benefit most from an explainer video. Prioritise pages from the sitemap if available. For each page, provide:
+Suggest 6 high-priority website pages or topics that would benefit most from a short commercial video. Prioritise sitemap pages if available. For each suggestion, provide:
 - page: the URL path (e.g. /services/seo)
 - title: a compelling video title (max 10 words)
 - hook: a one-sentence hook that opens the video (max 20 words)
 
-Return JSON array only, no markdown.`;
+Do not assume an agency, coaching offer, lead-generation service, or consultation funnel unless the project context explicitly indicates that.
+Return a JSON object with a suggestions array only, no markdown.`;
 
       const response = await invokeLLM({
         messages: [

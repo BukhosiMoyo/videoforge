@@ -289,6 +289,9 @@ export default function ScriptEditor() {
   }
 
   if (!script) return <div className="p-6 text-muted-foreground">Script not found.</div>;
+  if (script.projectId !== projectId) {
+    return <div className="p-6 text-muted-foreground">Script does not belong to this project.</div>;
+  }
 
   return (
     <div className="flex flex-col h-full">
@@ -342,6 +345,7 @@ export default function ScriptEditor() {
             onClick={() => {
               setIsEnhancing(true);
               enhanceMutation.mutate({
+                projectId,
                 scenes: scenes.map(s => ({
                   position: s.position,
                   title: s.title,
@@ -406,6 +410,7 @@ export default function ScriptEditor() {
                   onClick={() => {
                     setIsGenerating(true);
                     generateMutation.mutate({
+                      projectId,
                       projectName: project?.name ?? script.title,
                       pageUrl: project?.pageUrl ?? undefined,
                       tone: project?.tone ?? undefined,

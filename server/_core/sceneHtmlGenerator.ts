@@ -11,6 +11,8 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { invokeLLM } from "./llm.js";
+import type { ProjectVideoContext } from "./projectContext.js";
+import { formatProjectContextForPrompt, getProjectThemeBias } from "./projectContext.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROMPTS_DIR = path.join(__dirname, "../prompts");
@@ -70,7 +72,8 @@ function loadThemePrompt(theme: VideoTheme): string {
 export async function autoSelectTheme(
   videoTitle: string,
   narration: string,
-  projectName: string
+  projectName: string,
+  projectContext?: ProjectVideoContext
 ): Promise<VideoTheme> {
   const themes: VideoTheme[] = [
     "agency",
@@ -81,6 +84,13 @@ export async function autoSelectTheme(
     "neon",
     "minimal",
   ];
+
+  const contextBlock = projectContext
+    ? formatProjectContextForPrompt(projectContext)
+    : `Project: ${projectName}\nIndustry guidance: Use neutral visual assumptions. Do not choose agency unless the project is clearly an agency.`;
+  const themeBias = projectContext
+    ? getProjectThemeBias(projectContext)
+    : "Prefer minimal, educational, or cinematic themes when unsure.";
 
   const response = await invokeLLM({
     messages: [
@@ -97,17 +107,23 @@ export async function autoSelectTheme(
         - bold: consumer brands, Gen-Z, social media, lifestyle
         - educational: explainers, tutorials, how-to, step-by-step
         - neon: crypto, gaming, Web3, futuristic tech, nightlife
-        - minimal: luxury, architecture, design, high-end consulting`,
+        - minimal: luxury, architecture, design, high-end consulting
+
+        ${themeBias}
+        Do not choose agency unless the project context explicitly indicates an agency or marketing-services business.`,
       },
       {
         role: "user",
-        content: `Project: ${projectName}\nVideo title: ${videoTitle}\nScript excerpt: ${narration.substring(0, 300)}`,
+        content: `${contextBlock}\nVideo title: ${videoTitle}\nScript excerpt: ${narration.substring(0, 300)}`,
       },
     ],
   });
 
   const rawChosen = response.choices?.[0]?.message?.content;
   const chosen = (typeof rawChosen === "string" ? rawChosen.trim().toLowerCase() : "") as VideoTheme;
+  if (chosen === "agency" && projectContext?.inferredIndustry !== "agency") {
+    return "minimal";
+  }
   return themes.includes(chosen) ? chosen : "minimal";
 }
 
@@ -241,6 +257,7 @@ export interface BatchSceneInput {
   projectName: string;
   videoTitle: string;
   websiteUrl?: string;
+  projectContext?: ProjectVideoContext;
   canvasWidth?: number;
   canvasHeight?: number;
 }
@@ -255,7 +272,8 @@ export async function generateAllSceneHtml(
     resolvedTheme = await autoSelectTheme(
       input.videoTitle,
       combinedNarration,
-      input.projectName
+      input.projectName,
+      input.projectContext
     );
     console.log(`[SceneGenerator] Auto-selected theme: ${resolvedTheme}`);
   }

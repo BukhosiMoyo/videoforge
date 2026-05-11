@@ -3,7 +3,6 @@ import { protectedProcedure, router } from "../_core/trpc";
 import {
   createVideo,
   deleteVideo,
-  getVideoById,
   getVideos,
   getVideosByProject,
   updateVideo,
@@ -11,30 +10,39 @@ import {
   getScenesByScript,
   getRenderJobById,
 } from "../db";
+import {
+  requireProjectAccess,
+  requireRenderJobAccess,
+  requireVideoAccess,
+} from "../_core/access";
 
 export const videosRouter = router({
   list: protectedProcedure.query(({ ctx }) => getVideos(ctx.user.id)),
 
   listByProject: protectedProcedure
     .input(z.object({ projectId: z.number() }))
-    .query(({ input }) => getVideosByProject(input.projectId)),
+    .query(async ({ ctx, input }) => {
+      await requireProjectAccess(input.projectId, ctx.user.id);
+      const projectVideos = await getVideosByProject(input.projectId);
+      return projectVideos.filter((video) => video.userId === ctx.user.id);
+    }),
 
   get: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .query(({ input }) => getVideoById(input.id)),
+    .query(({ ctx, input }) => requireVideoAccess(input.id, ctx.user.id)),
 
   // Returns the script + scenes linked to this video via its render job
   getScriptForVideo: protectedProcedure
     .input(z.object({ videoId: z.number() }))
-    .query(async ({ input }) => {
-      const video = await getVideoById(input.videoId);
-      if (!video || !video.renderJobId) return null;
+    .query(async ({ ctx, input }) => {
+      const video = await requireVideoAccess(input.videoId, ctx.user.id);
+      if (!video.renderJobId) return null;
 
       const job = await getRenderJobById(video.renderJobId);
-      if (!job || !job.scriptId) return null;
+      if (!job || job.userId !== ctx.user.id || !job.scriptId) return null;
 
       const script = await getScriptById(job.scriptId);
-      if (!script) return null;
+      if (!script || script.userId !== ctx.user.id || script.projectId !== video.projectId) return null;
 
       const scenes = await getScenesByScript(script.id);
       return { script, scenes };
@@ -57,9 +65,13 @@ export const videosRouter = router({
         notes: z.string().optional(),
       })
     )
-    .mutation(({ ctx, input }) =>
-      createVideo({ ...input, userId: ctx.user.id })
-    ),
+    .mutation(async ({ ctx, input }) => {
+      await requireProjectAccess(input.projectId, ctx.user.id);
+      if (input.renderJobId) {
+        await requireRenderJobAccess(input.renderJobId, ctx.user.id, input.projectId);
+      }
+      return createVideo({ ...input, userId: ctx.user.id });
+    }),
 
   update: protectedProcedure
     .input(
@@ -70,12 +82,16 @@ export const videosRouter = router({
         thumbnailStorageKey: z.string().optional(),
       })
     )
-    .mutation(({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      await requireVideoAccess(input.id, ctx.user.id);
       const { id, ...data } = input;
       return updateVideo(id, data);
     }),
 
   delete: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .mutation(({ input }) => deleteVideo(input.id)),
+    .mutation(async ({ ctx, input }) => {
+      await requireVideoAccess(input.id, ctx.user.id);
+      return deleteVideo(input.id);
+    }),
 });

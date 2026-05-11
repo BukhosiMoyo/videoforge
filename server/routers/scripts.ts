@@ -5,9 +5,7 @@ import {
   createScene,
   deleteScene,
   getScenesByScript,
-  getScriptById,
   getScriptsByProject,
-  getProjectById,
   getRoadmapPagesByProject,
   updateRoadmapPage,
   updateScene,
@@ -15,6 +13,16 @@ import {
 } from "../db";
 import { invokeLLM } from "../_core/llm";
 import { TRPCError } from "@trpc/server";
+import {
+  requireProjectAccess,
+  requireSceneAccess,
+  requireScriptAccess,
+} from "../_core/access";
+import {
+  buildProjectVideoContext,
+  formatProjectContextForPrompt,
+  getProjectIndustryGuidance,
+} from "../_core/projectContext";
 
 const NATURAL_MARKETING_VIDEO_RULES = `
 Video style rules:
@@ -26,14 +34,26 @@ Video style rules:
 - Visual notes must describe real footage, product/action shots, subtle motion, and supporting graphics. Do not ask for visible scene numbers, title cards, or script labels.
 `.trim();
 
+function scriptSystemPrompt(contextBlock?: string) {
+  return `You are a professional commercial video script writer.
+Write scripts that fit the specific project context. Educate first and sell second. Tone is confident, helpful, and never pushy.
+Return valid JSON only. Each scene's narration is what the presenter actually says — write it as natural spoken English, not bullet points.
+
+${contextBlock ? `Project context:\n${contextBlock}\n\n` : ""}${NATURAL_MARKETING_VIDEO_RULES}`;
+}
+
 export const scriptsRouter = router({
   listByProject: protectedProcedure
     .input(z.object({ projectId: z.number() }))
-    .query(({ input }) => getScriptsByProject(input.projectId)),
+    .query(async ({ ctx, input }) => {
+      await requireProjectAccess(input.projectId, ctx.user.id);
+      const projectScripts = await getScriptsByProject(input.projectId);
+      return projectScripts.filter((script) => script.userId === ctx.user.id);
+    }),
 
   get: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .query(({ input }) => getScriptById(input.id)),
+    .query(({ ctx, input }) => requireScriptAccess(input.id, ctx.user.id)),
 
   create: protectedProcedure
     .input(
@@ -42,9 +62,10 @@ export const scriptsRouter = router({
         title: z.string().min(1).max(255),
       })
     )
-    .mutation(({ ctx, input }) =>
-      createScript({ ...input, userId: ctx.user.id })
-    ),
+    .mutation(async ({ ctx, input }) => {
+      await requireProjectAccess(input.projectId, ctx.user.id);
+      return createScript({ ...input, userId: ctx.user.id });
+    }),
 
   update: protectedProcedure
     .input(
@@ -55,7 +76,8 @@ export const scriptsRouter = router({
         totalDurationEstimate: z.number().optional(),
       })
     )
-    .mutation(({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      await requireScriptAccess(input.id, ctx.user.id);
       const { id, ...data } = input;
       return updateScript(id, data);
     }),
@@ -64,7 +86,10 @@ export const scriptsRouter = router({
 
   getScenes: protectedProcedure
     .input(z.object({ scriptId: z.number() }))
-    .query(({ input }) => getScenesByScript(input.scriptId)),
+    .query(async ({ ctx, input }) => {
+      await requireScriptAccess(input.scriptId, ctx.user.id);
+      return getScenesByScript(input.scriptId);
+    }),
 
   addScene: protectedProcedure
     .input(
@@ -76,7 +101,8 @@ export const scriptsRouter = router({
         visualNotes: z.string().optional(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      await requireScriptAccess(input.scriptId, ctx.user.id);
       const charCount = input.narration.length;
       const durationEstimate = charCount / 14.5;
       return createScene({ ...input, charCount, durationEstimate });
@@ -92,7 +118,8 @@ export const scriptsRouter = router({
         position: z.number().optional(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      await requireSceneAccess(input.id, ctx.user.id);
       const { id, ...data } = input;
       const updates: Record<string, unknown> = { ...data };
       if (data.narration) {
@@ -104,13 +131,17 @@ export const scriptsRouter = router({
 
   deleteScene: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .mutation(({ input }) => deleteScene(input.id)),
+    .mutation(async ({ ctx, input }) => {
+      await requireSceneAccess(input.id, ctx.user.id);
+      return deleteScene(input.id);
+    }),
 
   // ── AI Generation ───────────────────────────────────────────────────────────
 
   generateScript: protectedProcedure
     .input(
       z.object({
+        projectId: z.number().optional(),
         projectName: z.string(),
         pageUrl: z.string().optional(),
         tone: z.string().optional(),
@@ -119,18 +150,26 @@ export const scriptsRouter = router({
         durationTarget: z.number().default(180),
       })
     )
-    .mutation(async ({ input }) => {
-      const systemPrompt = `You are a professional video script writer specialising in conversion-focused digital marketing videos. 
-You write scripts that educate first and sell second. The tone is confident, helpful, and never pushy.
-Each script must have 5–7 natural video beats. Return valid JSON only.
-
-${NATURAL_MARKETING_VIDEO_RULES}`;
+    .mutation(async ({ ctx, input }) => {
+      const projectContext = input.projectId
+        ? await buildProjectVideoContext(input.projectId, ctx.user.id)
+        : null;
+      const contextBlock = projectContext
+        ? formatProjectContextForPrompt(projectContext)
+        : [
+          `Project: ${input.projectName}`,
+          input.pageUrl ? `Page URL: ${input.pageUrl}` : null,
+          `Tone: ${input.tone || "professional"}`,
+          `Target audience: ${input.targetAudience || "the intended viewers for this project"}`,
+          `Primary goal: ${input.conversionGoal || "help viewers understand the topic and choose a clear next step"}`,
+          "Industry guidance: Use neutral commercial language and do not assume an agency or lead-generation funnel unless the project details say so.",
+        ].filter(Boolean).join("\n");
+      const systemPrompt = scriptSystemPrompt(contextBlock);
 
       const userPrompt = `Write a ${input.durationTarget}-second video script for a page called "${input.projectName}".
 ${input.pageUrl ? `Page URL: ${input.pageUrl}` : ""}
-Tone: ${input.tone || "professional"}
-Target audience: ${input.targetAudience || "business owners and decision makers"}
-Conversion goal: ${input.conversionGoal || "get the viewer to book a free consultation"}
+Use the project context above for audience, goal, industry, tone, and visual direction.
+Do not assume an agency, coaching offer, lead-generation service, or consultation funnel unless the project context explicitly indicates that.
 
 Return a JSON object with this exact structure:
 {
@@ -199,13 +238,11 @@ Return a JSON object with this exact structure:
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const project = await getProjectById(input.projectId);
-      if (!project) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
-      }
+      const project = await requireProjectAccess(input.projectId, ctx.user.id);
+      const projectContext = await buildProjectVideoContext(input.projectId, ctx.user.id);
 
       const allPages = await getRoadmapPagesByProject(input.projectId);
-      const page = allPages.find((p) => p.id === input.roadmapPageId);
+      const page = allPages.find((p) => p.id === input.roadmapPageId && p.userId === ctx.user.id);
       if (!page) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Roadmap page not found" });
       }
@@ -214,23 +251,22 @@ Return a JSON object with this exact structure:
       const targetWords = Math.round(input.durationSeconds * 2.4);
       const sceneCount = Math.max(3, Math.min(8, Math.round(input.durationSeconds / 15)));
 
-      const systemPrompt = `You are a professional video script writer specialising in conversion-focused digital marketing videos. 
-You write scripts that educate first and sell second. Tone is confident, helpful, and never pushy. 
-Return valid JSON only. Each scene's narration is what the presenter actually says — write it as natural spoken English, not bullet points.
-
-${NATURAL_MARKETING_VIDEO_RULES}`;
+      const systemPrompt = scriptSystemPrompt(formatProjectContextForPrompt(projectContext));
 
       const userPrompt = `Write a video script for the page "${page.pageName}" of ${project.name}.
 
 Page URL: ${page.pageUrl ?? "(no url)"}
-Project description: ${project.description ?? "(none)"}
-Project tone: ${project.tone ?? "professional"}
-Target audience: ${project.targetAudience ?? "business owners and decision makers"}
-Conversion goal: ${project.conversionGoal ?? "book a free consultation"}
+Roadmap video goal: ${page.videoGoal ?? "(not specified)"}
+Roadmap audience: ${page.audience ?? "(not specified)"}
+Roadmap priority: ${page.priorityLevel ?? "(not specified)"}
+Why this video exists: ${page.reason ?? page.notes ?? "(not specified)"}
 
 Video target duration: ${input.durationSeconds} seconds (~${targetWords} spoken words total)
 Number of video beats: ${sceneCount}
 ${input.extraInstructions ? `\nExtra instructions from the user: ${input.extraInstructions}\n` : ""}
+
+Use the project context and roadmap details above. ${getProjectIndustryGuidance(projectContext)}
+Do not assume an agency, coaching offer, lead-generation service, or consultation funnel unless the project context explicitly indicates that.
 
 Return JSON with this exact structure:
 {
@@ -331,32 +367,46 @@ Return JSON with this exact structure:
             visualNotes: z.string().optional(),
           })
         ),
+        projectId: z.number().optional(),
         tone: z.string().optional(),
         targetAudience: z.string().optional(),
         conversionGoal: z.string().optional(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
       const scriptText = input.scenes
         .map(s => `Beat ${s.position + 1} — ${s.title}:\n${s.narration}`)
         .join("\n\n");
+      const projectContext = input.projectId
+        ? await buildProjectVideoContext(input.projectId, ctx.user.id)
+        : null;
+      const contextBlock = projectContext
+        ? formatProjectContextForPrompt(projectContext)
+        : [
+          `Tone: ${input.tone || "professional"}`,
+          `Audience: ${input.targetAudience || "the intended viewers for this project"}`,
+          `Goal: ${input.conversionGoal || "help viewers understand the topic and choose a clear next step"}`,
+          "Industry guidance: Use neutral commercial language and do not assume an agency or lead-generation funnel unless the script or project details say so.",
+        ].join("\n");
 
       const response = await invokeLLM({
         messages: [
           {
             role: "system",
-            content: `You are an expert video script editor. Improve the given script for better engagement, clarity, and conversion. 
+            content: `You are an expert video script editor. Improve the given script for better engagement, clarity, and conversion.
 Keep the same structure and scene count. Make the narration more natural, energetic, and persuasive without being salesy.
 Return valid JSON only.
+
+Project context:
+${contextBlock}
 
 ${NATURAL_MARKETING_VIDEO_RULES}`,
           },
           {
             role: "user",
             content: `Enhance this script:
-Tone: ${input.tone || "professional"}
-Audience: ${input.targetAudience || "business owners"}
-Goal: ${input.conversionGoal || "book a consultation"}
+Use the project context for tone, audience, goal, and industry.
+Do not assume an agency, coaching offer, lead-generation service, or consultation funnel unless the project context explicitly indicates that.
 
 ${scriptText}
 
@@ -411,14 +461,12 @@ Return JSON with the same structure: { "scenes": [{ "position": 0, "title": "...
       })
     )
     .mutation(async ({ ctx, input }) => {
+      await requireProjectAccess(input.projectId, ctx.user.id);
+      const projectContext = await buildProjectVideoContext(input.projectId, ctx.user.id);
       const targetWords = Math.round(input.durationSeconds * 2.4);
       const sceneCount = Math.max(3, Math.min(8, Math.round(input.durationSeconds / 15)));
 
-      const systemPrompt = `You are a professional video script writer specialising in engaging, conversion-focused videos.
-Write scripts that educate first and sell second. Tone is confident, helpful, and never pushy.
-Return valid JSON only. Each scene's narration is what the presenter actually says — write it as natural spoken English, not bullet points.
-
-${NATURAL_MARKETING_VIDEO_RULES}`;
+      const systemPrompt = scriptSystemPrompt(formatProjectContextForPrompt(projectContext));
 
       const userPrompt = `Write a video script for the following idea.
 
@@ -427,6 +475,9 @@ ${input.videoIdea ? `Idea / brief: ${input.videoIdea}` : ""}
 Target duration: ${input.durationSeconds} seconds (~${targetWords} spoken words total)
 Number of video beats: ${sceneCount}
 ${input.extraInstructions ? `\nExtra instructions: ${input.extraInstructions}\n` : ""}
+
+Use the project context above for audience, goal, industry, tone, and visual direction. ${getProjectIndustryGuidance(projectContext)}
+Do not assume an agency, coaching offer, lead-generation service, or consultation funnel unless the project context explicitly indicates that.
 
 Return JSON with this exact structure:
 {

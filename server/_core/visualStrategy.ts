@@ -2,6 +2,12 @@ import fs from "fs/promises";
 import path from "path";
 import { fileURLToPath } from "url";
 import { invokeLLM } from "./llm.js";
+import type { ProjectVideoContext } from "./projectContext.js";
+import {
+  formatProjectContextForPrompt,
+  getProjectThemeBias,
+  getProjectVisualGuidance,
+} from "./projectContext.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROMPT_PATH = path.join(__dirname, "../prompts/video/visual-strategy.md");
@@ -36,6 +42,7 @@ export type GenerateVisualStrategyInput = {
   tone?: string | null;
   targetAudience?: string | null;
   conversionGoal?: string | null;
+  projectContext?: ProjectVideoContext;
   scenes: VisualStrategySceneInput[];
 };
 
@@ -51,17 +58,19 @@ function normalizeStringArray(value: unknown, fallback: string[]): string[] {
 function normalizeVisualStrategy(value: unknown, input: GenerateVisualStrategyInput): VisualStrategy {
   const record = value && typeof value === "object" ? value as Record<string, unknown> : {};
   const pacing = record.pacing === "calm" || record.pacing === "high-energy" ? record.pacing : "balanced";
+  const context = input.projectContext;
+  const audienceFallback = input.targetAudience || context?.neutralAudienceFallback || "the intended viewers for this project";
+  const goalFallback = input.conversionGoal || context?.neutralGoalFallback || "help viewers understand the topic and choose a clear next step";
+  const visualFallback = context
+    ? [getProjectVisualGuidance(context), "branded motion accents", "clear supporting overlays"]
+    : ["project-relevant real-world context", "branded motion accents", "clear supporting overlays"];
 
   return {
     videoArc: typeof record.videoArc === "string" && record.videoArc.trim()
       ? record.videoArc.trim()
-      : `Guide ${input.targetAudience || "the audience"} from problem awareness to a clear next step.`,
+      : `Guide ${audienceFallback} from context to a clear next step.`,
     pacing,
-    visualLanguage: normalizeStringArray(record.visualLanguage, [
-      "real business context",
-      "branded motion accents",
-      "clear UI-inspired overlays",
-    ]),
+    visualLanguage: normalizeStringArray(record.visualLanguage, visualFallback),
     avoid: normalizeStringArray(record.avoid, [
       "slide-deck layouts",
       "repeated stock-office imagery",
@@ -72,10 +81,10 @@ function normalizeVisualStrategy(value: unknown, input: GenerateVisualStrategyIn
       : input.tone || "professional",
     targetAudience: typeof record.targetAudience === "string" && record.targetAudience.trim()
       ? record.targetAudience.trim()
-      : input.targetAudience || "business owners and decision makers",
+      : audienceFallback,
     conversionGoal: typeof record.conversionGoal === "string" && record.conversionGoal.trim()
       ? record.conversionGoal.trim()
-      : input.conversionGoal || "book a consultation",
+      : goalFallback,
     introStyle: typeof record.introStyle === "string" && record.introStyle.trim()
       ? record.introStyle.trim()
       : undefined,
@@ -95,6 +104,22 @@ async function loadPrompt(): Promise<string> {
 
 export async function generateVisualStrategy(input: GenerateVisualStrategyInput): Promise<VisualStrategy> {
   const prompt = await loadPrompt();
+  const contextBlock = input.projectContext
+    ? formatProjectContextForPrompt(input.projectContext)
+    : [
+      `Project: ${input.projectName || "VideoForge project"}`,
+      `Website: ${input.websiteUrl || "(none)"}`,
+      `Brand tone: ${input.tone || "professional"}`,
+      `Target audience: ${input.targetAudience || "the intended viewers for this project"}`,
+      `Primary goal: ${input.conversionGoal || "help viewers understand the topic and choose a clear next step"}`,
+      "Industry guidance: Use neutral commercial language. Do not assume an agency, lead-generation funnel, or consultation model unless project details support it.",
+    ].join("\n");
+  const visualGuidance = input.projectContext
+    ? getProjectVisualGuidance(input.projectContext)
+    : "Use grounded project-relevant visuals, clear explanations, and tasteful brand motion.";
+  const themeBias = input.projectContext
+    ? getProjectThemeBias(input.projectContext)
+    : "Prefer minimal, educational, or cinematic themes when unsure.";
   const sceneBrief = input.scenes
     .map(scene => [
       `Beat ${scene.position + 1}: ${scene.title}`,
@@ -112,14 +137,15 @@ export async function generateVisualStrategy(input: GenerateVisualStrategyInput)
           role: "user",
           content: `Create a VisualStrategy for this VideoForge render.
 
-Project: ${input.projectName || "VideoForge project"}
+${contextBlock}
+
 Video title: ${input.videoTitle}
 Website: ${input.websiteUrl || "(none)"}
 Brand primary: ${input.brandPrimary || "(not set)"}
 Brand secondary: ${input.brandSecondary || "(not set)"}
-Brand tone: ${input.tone || "professional"}
-Target audience: ${input.targetAudience || "business owners and decision makers"}
-Conversion goal: ${input.conversionGoal || "book a consultation"}
+Visual guidance: ${visualGuidance}
+Theme bias: ${themeBias}
+Do not use agency, lead-generation, or consultation-funnel assumptions unless the project context explicitly supports them.
 
 Script scenes:
 
@@ -188,4 +214,3 @@ export async function writeVisualStrategyMetadata(
   await fs.writeFile(outputPath, `${JSON.stringify(strategy, null, 2)}\n`, "utf-8");
   return outputPath;
 }
-

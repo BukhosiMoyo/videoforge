@@ -3,15 +3,14 @@
 Current query mapping:
 
 - social / instagram / facebook / linkedin / content / post / caption / calendar
-  -> marketing team creating content office
+  -> team planning content calendar laptop
 - audience / engagement / comments / community / followers / messages
-  -> happy business owner using phone customers
+  -> person using phone customer messages
 - strategy / planning / creative / campaign / brand
-  -> creative agency team planning campaign
+  -> team planning brand project whiteboard
 - report / analytics / metrics / performance / roi / results / growth
-  -> marketing analytics team laptop office
+  -> analytics dashboard laptop review
 - consultation / book / call / meeting / client
-  -> business consultation meeting happy client
+  -> professional meeting friendly conversation
 - workflow / system / automation / crm / email / process
-  -> business team workflow laptop office
-
+  -> team workflow dashboard laptop

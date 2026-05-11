@@ -71,6 +71,13 @@
       "when": 1778374214683,
       "tag": "0009_freezing_moondragon",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "5",
+      "when": 1778455200000,
+      "tag": "0010_roadmap_builder_metadata",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,4 @@
-import { eq, desc, and } from "drizzle-orm";
+import { eq, desc, and, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   InsertUser, users,
@@ -128,6 +128,13 @@ export async function getScenesByScript(scriptId: number) {
   const db = await getDb();
   if (!db) return [];
   return db.select().from(scenes).where(eq(scenes.scriptId, scriptId)).orderBy(scenes.position);
+}
+
+export async function getSceneById(id: number) {
+  const db = await getDb();
+  if (!db) return undefined;
+  const result = await db.select().from(scenes).where(eq(scenes.id, id)).limit(1);
+  return result[0];
 }
 
 export async function createScene(data: InsertScene) {
@@ -262,13 +269,33 @@ export async function getRoadmapPagesByProject(projectId: number) {
 export async function getRoadmapPages(userId: number) {
   const db = await getDb();
   if (!db) return [];
-  return db.select().from(roadmapPages).where(eq(roadmapPages.userId, userId)).orderBy(roadmapPages.priority);
+  return db
+    .select()
+    .from(roadmapPages)
+    .where(and(eq(roadmapPages.userId, userId), isNull(roadmapPages.projectId)))
+    .orderBy(roadmapPages.priority);
+}
+
+export async function getRoadmapPageById(id: number) {
+  const db = await getDb();
+  if (!db) return undefined;
+  const result = await db.select().from(roadmapPages).where(eq(roadmapPages.id, id)).limit(1);
+  return result[0];
 }
 
 export async function upsertRoadmapPage(data: InsertRoadmapPage) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
   await db.insert(roadmapPages).values(data).onDuplicateKeyUpdate({ set: data });
+}
+
+export async function createRoadmapPage(data: InsertRoadmapPage) {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+  const [result] = await db.insert(roadmapPages).values(data).$returningId();
+  const newId = (result as { id: number }).id;
+  const [created] = await db.select().from(roadmapPages).where(eq(roadmapPages.id, newId)).limit(1);
+  return created;
 }
 
 export async function updateRoadmapPage(id: number, data: Partial<InsertRoadmapPage>) {

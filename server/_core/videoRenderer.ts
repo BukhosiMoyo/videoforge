@@ -23,6 +23,7 @@ import { createOutroPlan, type BrandIdentity, type OutroMetadata, type OutroPlan
 import { elapsedMs, getOrCreateSceneTiming, nowMs, writeRenderTimingMetadata, type RenderTimingMetadata } from "./renderTimings.js";
 import { EphemeralMediaServer } from "./ephemeralMediaServer.js";
 import type { BackgroundMusicPlan } from "./backgroundMusic.js";
+import type { ProjectVideoContext } from "./projectContext.js";
 
 const execAsync = promisify(execCb);
 
@@ -78,6 +79,7 @@ export interface RenderOptions {
   beatCopyPlans?: BeatCopyPlan[];
   timings?: RenderTimingMetadata;
   backgroundMusic?: BackgroundMusicPlan;
+  projectContext?: ProjectVideoContext;
   onProgress?: (progress: number, stage: string, message: string) => void;
 }
 
@@ -1699,6 +1701,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
         projectName: projectName || "VideoForge",
         videoTitle: videoTitle || scenes[0]?.title || "Untitled Video",
         websiteUrl,
+        projectContext: options.projectContext,
         canvasWidth: width,
         canvasHeight: height,
       });

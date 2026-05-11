@@ -83,12 +83,12 @@ const OUTPUT_DIR = path.resolve(process.cwd(), "output");
 const MEDIA_CACHE_DIR = path.join(OUTPUT_DIR, "media-cache");
 
 const QUERY_RULES: Array<{ pattern: RegExp; query: string }> = [
-  { pattern: /\b(social|instagram|facebook|linkedin|content|post|caption|calendar)\b/i, query: "marketing team creating content office" },
-  { pattern: /\b(audience|engagement|comments|community|followers|messages)\b/i, query: "happy business owner using phone customers" },
-  { pattern: /\b(strategy|planning|creative|campaign|brand)\b/i, query: "creative agency team planning campaign" },
-  { pattern: /\b(report|analytics|metrics|performance|roi|results|growth)\b/i, query: "marketing analytics team laptop office" },
-  { pattern: /\b(consultation|book|call|meeting|client)\b/i, query: "business consultation meeting happy client" },
-  { pattern: /\b(workflow|system|automation|crm|email|process)\b/i, query: "business team workflow laptop office" },
+  { pattern: /\b(social|instagram|facebook|linkedin|content|post|caption|calendar)\b/i, query: "team planning content calendar laptop" },
+  { pattern: /\b(audience|engagement|comments|community|followers|messages)\b/i, query: "person using phone customer messages" },
+  { pattern: /\b(strategy|planning|creative|campaign|brand)\b/i, query: "team planning brand project whiteboard" },
+  { pattern: /\b(report|analytics|metrics|performance|roi|results|growth)\b/i, query: "analytics dashboard laptop review" },
+  { pattern: /\b(consultation|book|call|meeting|client)\b/i, query: "professional meeting friendly conversation" },
+  { pattern: /\b(workflow|system|automation|crm|email|process)\b/i, query: "team workflow dashboard laptop" },
 ];
 
 function hash(value: string): string {
@@ -133,7 +133,7 @@ function pickQuery(input: SceneMediaInput): string {
     .filter(word => word.length > 4 && !["their", "there", "every", "video", "scene", "business"].includes(word))
     .slice(0, 5);
 
-  return words.length ? `${words.join(" ")} business marketing` : "small business marketing team";
+  return words.length ? `${words.join(" ")} project context` : "people reviewing project information";
 }
 
 function orientationFor(format: SceneMediaInput["format"]) {
@@ -180,6 +180,7 @@ async function extractVideoPoster(videoPath: string): Promise<string | undefined
     "-i", videoPath,
     "-frames:v", "1",
     "-q:v", "2",
+    "-strict", "unofficial",
     posterPath,
   ]).catch((err) => {
     console.warn(`[stockMedia] Could not extract poster for ${videoPath}: ${err.message}`);

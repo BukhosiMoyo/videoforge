@@ -2,6 +2,39 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { appRouter } from "./routers";
 import type { TrpcContext } from "./_core/context";
 
+vi.mock("./_core/llm", () => ({
+  invokeLLM: vi.fn().mockResolvedValue({
+    choices: [
+      {
+        message: {
+          content: JSON.stringify({
+            suggestions: [
+              {
+                title: "Homepage Intro",
+                pageUrl: "https://example.com/",
+                videoGoal: "Introduce the company",
+                audience: "Prospects",
+                priority: "high",
+                recommendedFormats: ["16:9", "9:16"],
+                reason: "High intent landing page",
+              },
+              {
+                title: "SEO Service Video",
+                pageUrl: "https://example.com/seo",
+                videoGoal: "Explain the SEO offer",
+                audience: "Marketing leads",
+                priority: "medium",
+                recommendedFormats: ["16:9"],
+                reason: "Core service page",
+              },
+            ],
+          }),
+        },
+      },
+    ],
+  }),
+}));
+
 // ─── Mock DB helpers ──────────────────────────────────────────────────────────
 
 vi.mock("./db", () => ({
@@ -20,6 +53,7 @@ vi.mock("./db", () => ({
   updateScript: vi.fn().mockResolvedValue(undefined),
   // Scenes
   getScenesByScript: vi.fn().mockResolvedValue([]),
+  getSceneById: vi.fn().mockResolvedValue(undefined),
   createScene: vi.fn().mockResolvedValue({ insertId: 20 }),
   updateScene: vi.fn().mockResolvedValue(undefined),
   deleteScene: vi.fn().mockResolvedValue(undefined),
@@ -42,7 +76,9 @@ vi.mock("./db", () => ({
   // Roadmap
   getRoadmapPages: vi.fn().mockResolvedValue([]),
   getRoadmapPagesByProject: vi.fn().mockResolvedValue([]),
+  getRoadmapPageById: vi.fn().mockResolvedValue(undefined),
   upsertRoadmapPage: vi.fn().mockResolvedValue(undefined),
+  createRoadmapPage: vi.fn().mockImplementation(async (data) => ({ id: 100, ...data, createdAt: new Date(), updatedAt: new Date() })),
   updateRoadmapPage: vi.fn().mockResolvedValue(undefined),
   // Presenter
   getPresenterProfiles: vi.fn().mockResolvedValue([]),
@@ -72,6 +108,45 @@ function makeCtx(overrides: Partial<TrpcContext> = {}): TrpcContext {
     ...overrides,
   };
 }
+
+beforeEach(async () => {
+  const { getProjectById, getScriptById } = await import("./db");
+  vi.mocked(getProjectById).mockResolvedValue({
+    id: 1,
+    userId: 1,
+    name: "Test Project",
+    websiteUrl: null,
+    logoUrl: null,
+    socialLinks: null,
+    ctaText: null,
+    pageUrl: null,
+    pageSlug: null,
+    localFolderPath: null,
+    brandPrimary: null,
+    brandSecondary: null,
+    brandBackground: null,
+    tone: "professional",
+    targetAudience: null,
+    conversionGoal: null,
+    description: null,
+    musicMood: null,
+    defaultFormats: null,
+    defaultRenderQuality: null,
+    status: "active",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  vi.mocked(getScriptById).mockResolvedValue({
+    id: 10,
+    projectId: 1,
+    userId: 1,
+    title: "Test Script",
+    status: "draft",
+    totalDurationEstimate: 0,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+});
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 
@@ -233,7 +308,7 @@ describe("renderJobs.create", () => {
         projectId: 1,
         scriptId: 10,
         format: "16:9",
-        quality: "high",
+        quality: "draft",
         voiceId: "am_liam",
         voiceSpeed: 1,
         status: "queued",
@@ -386,34 +461,170 @@ describe("videos.create", () => {
 // ─── Roadmap ──────────────────────────────────────────────────────────────────
 
 describe("roadmap.list", () => {
-  it("auto-seeds 10 default pages when empty", async () => {
+  it("does not auto-seed default pages when empty", async () => {
     const { getRoadmapPages, upsertRoadmapPage } = await import("./db");
-    // First call returns empty, second call returns seeded data
-    vi.mocked(getRoadmapPages)
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce(
-        Array.from({ length: 10 }, (_, i) => ({
-          id: i + 1,
-          userId: 1,
-          priority: i + 1,
-          pageName: `Page ${i + 1}`,
-          pageSlug: `page-${i + 1}`,
-          pageUrl: null,
-          scriptStatus: "none" as const,
-          renderStatus: "none" as const,
-          videoId: null,
-          projectId: null,
-          notes: null,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        }))
-      );
+    vi.mocked(upsertRoadmapPage).mockClear();
+    vi.mocked(getRoadmapPages).mockResolvedValueOnce([]);
 
     const caller = appRouter.createCaller(makeCtx());
     const result = await caller.roadmap.list();
 
-    expect(upsertRoadmapPage).toHaveBeenCalledTimes(10);
-    expect(result).toHaveLength(10);
+    expect(upsertRoadmapPage).not.toHaveBeenCalled();
+    expect(result).toEqual([]);
+  });
+});
+
+describe("roadmap.listByProject", () => {
+  it("returns an empty project roadmap without seeding defaults", async () => {
+    const { getRoadmapPagesByProject, upsertRoadmapPage } = await import("./db");
+    vi.mocked(upsertRoadmapPage).mockClear();
+    vi.mocked(getRoadmapPagesByProject).mockResolvedValueOnce([]);
+
+    const caller = appRouter.createCaller(makeCtx());
+    const result = await caller.roadmap.listByProject({ projectId: 1 });
+
+    expect(upsertRoadmapPage).not.toHaveBeenCalled();
+    expect(result).toEqual([]);
+  });
+
+  it("rejects cross-project access", async () => {
+    const { getProjectById } = await import("./db");
+    vi.mocked(getProjectById).mockResolvedValueOnce({
+      id: 2,
+      userId: 99,
+      name: "Other Project",
+      websiteUrl: null,
+      logoUrl: null,
+      socialLinks: null,
+      ctaText: null,
+      pageUrl: null,
+      pageSlug: null,
+      localFolderPath: null,
+      brandPrimary: null,
+      brandSecondary: null,
+      brandBackground: null,
+      tone: "professional",
+      targetAudience: null,
+      conversionGoal: null,
+      description: null,
+      musicMood: null,
+      defaultFormats: null,
+      defaultRenderQuality: null,
+      status: "active",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const caller = appRouter.createCaller(makeCtx());
+    await expect(caller.roadmap.listByProject({ projectId: 2 })).rejects.toThrow();
+  });
+});
+
+describe("roadmap builder", () => {
+  const suggestion = {
+    title: "Homepage Intro",
+    pageUrl: "https://example.com/",
+    videoGoal: "Introduce the company",
+    audience: "Prospects",
+    priority: "high" as const,
+    recommendedFormats: ["16:9" as const],
+    reason: "High intent page",
+    selected: true,
+  };
+
+  it("returns idea suggestions without writing roadmap rows", async () => {
+    const { createRoadmapPage } = await import("./db");
+    vi.mocked(createRoadmapPage).mockClear();
+
+    const caller = appRouter.createCaller(makeCtx());
+    const result = await caller.roadmap.suggestFromIdeas({
+      projectId: 1,
+      ideasText: "Homepage intro video\nSEO service video",
+    });
+
+    expect(result).toHaveLength(2);
+    expect(result[0]).toMatchObject({ title: "Homepage Intro", selected: true });
+    expect(createRoadmapPage).not.toHaveBeenCalled();
+  });
+
+  it("creates roadmap rows for selected suggestions only", async () => {
+    const { createRoadmapPage } = await import("./db");
+    vi.mocked(createRoadmapPage).mockClear();
+
+    const caller = appRouter.createCaller(makeCtx());
+    await caller.roadmap.createFromSuggestions({
+      projectId: 1,
+      source: "website",
+      suggestions: [
+        suggestion,
+        { ...suggestion, title: "Skipped", selected: false },
+      ],
+    });
+
+    expect(createRoadmapPage).toHaveBeenCalledTimes(1);
+    expect(createRoadmapPage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 1,
+        userId: 1,
+        pageName: "Homepage Intro",
+        priority: 1,
+        videoGoal: "Introduce the company",
+        priorityLevel: "high",
+        recommendedFormats: ["16:9"],
+        source: "website",
+      })
+    );
+  });
+
+  it("preserves pasted ideas as the ideas source", async () => {
+    const { createRoadmapPage } = await import("./db");
+    vi.mocked(createRoadmapPage).mockClear();
+
+    const caller = appRouter.createCaller(makeCtx());
+    await caller.roadmap.createFromSuggestions({
+      projectId: 1,
+      source: "ideas",
+      suggestions: [suggestion],
+    });
+
+    expect(createRoadmapPage).toHaveBeenCalledWith(
+      expect.objectContaining({ source: "ideas" })
+    );
+  });
+
+  it("creates a scoped manual roadmap item", async () => {
+    const { createRoadmapPage } = await import("./db");
+    vi.mocked(createRoadmapPage).mockClear();
+
+    const caller = appRouter.createCaller(makeCtx());
+    await caller.roadmap.createManualItem({
+      projectId: 1,
+      item: { ...suggestion, pageUrl: undefined },
+      scriptStatus: "draft",
+    });
+
+    expect(createRoadmapPage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 1,
+        userId: 1,
+        pageName: "Homepage Intro",
+        pageSlug: "homepage-intro",
+        source: "manual",
+        scriptStatus: "draft",
+      })
+    );
+  });
+
+  it("rejects unsafe website URLs", async () => {
+    const { createRoadmapPage } = await import("./db");
+    vi.mocked(createRoadmapPage).mockClear();
+
+    const caller = appRouter.createCaller(makeCtx());
+    await expect(caller.roadmap.suggestFromWebsite({
+      projectId: 1,
+      websiteUrl: "http://localhost:3000",
+    })).rejects.toThrow();
+    expect(createRoadmapPage).not.toHaveBeenCalled();
   });
 });
 

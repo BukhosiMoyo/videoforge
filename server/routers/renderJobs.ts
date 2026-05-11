@@ -9,17 +9,26 @@ import {
   updateRenderJob,
 } from "../db";
 import { simulateRenderJobProgress } from "../_core/renderSimulation";
+import {
+  requireProjectAccess,
+  requireRenderJobAccess,
+  requireScriptAccess,
+} from "../_core/access";
 
 export const renderJobsRouter = router({
   list: protectedProcedure.query(({ ctx }) => getRenderJobs(ctx.user.id)),
 
   listByProject: protectedProcedure
     .input(z.object({ projectId: z.number() }))
-    .query(({ input }) => getRenderJobsByProject(input.projectId)),
+    .query(async ({ ctx, input }) => {
+      await requireProjectAccess(input.projectId, ctx.user.id);
+      const projectJobs = await getRenderJobsByProject(input.projectId);
+      return projectJobs.filter((job) => job.userId === ctx.user.id);
+    }),
 
   get: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .query(({ input }) => getRenderJobById(input.id)),
+    .query(({ ctx, input }) => requireRenderJobAccess(input.id, ctx.user.id)),
 
   create: protectedProcedure
     .input(
@@ -37,6 +46,9 @@ export const renderJobsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      await requireProjectAccess(input.projectId, ctx.user.id);
+      await requireScriptAccess(input.scriptId, ctx.user.id, input.projectId);
+
       const result = await createRenderJob({
         ...input,
         voiceId: input.voiceId || "am_liam",
@@ -76,6 +88,9 @@ export const renderJobsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      await requireProjectAccess(input.projectId, ctx.user.id);
+      await requireScriptAccess(input.scriptId, ctx.user.id, input.projectId);
+
       const { formats, ...shared } = input;
       const jobIds: number[] = [];
 
@@ -119,7 +134,8 @@ export const renderJobsRouter = router({
         fileSizeMb: z.number().optional(),
       })
     )
-    .mutation(({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      await requireRenderJobAccess(input.id, ctx.user.id);
       const { id, ...data } = input;
       const updates: Record<string, unknown> = { ...data };
       if (data.status === "rendering" && !updates.startedAt) {
@@ -133,9 +149,10 @@ export const renderJobsRouter = router({
 
   cancel: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .mutation(({ input }) =>
-      updateRenderJob(input.id, { status: "failed", errorMessage: "Cancelled by user" })
-    ),
+    .mutation(async ({ ctx, input }) => {
+      await requireRenderJobAccess(input.id, ctx.user.id);
+      return updateRenderJob(input.id, { status: "failed", errorMessage: "Cancelled by user" });
+    }),
 
   retry: protectedProcedure
     .input(z.object({ id: z.number() }))
