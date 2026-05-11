@@ -74,7 +74,7 @@ const FEATURES = [
   { icon: Film, label: "Multi-format renders", desc: "16:9, 9:16, 1:1" },
   { icon: Mic, label: "AI voiceover", desc: "8 natural voices" },
   { icon: Sparkles, label: "Script generation", desc: "Scene-by-scene AI" },
-  { icon: BarChart3, label: "Roadmap tracker", desc: "10-page video plan" },
+  { icon: BarChart3, label: "Roadmap tracker", desc: "Project video plan" },
 ];
 
 interface WizardData {
@@ -306,7 +306,7 @@ export default function ProjectWizard({ onClose }: ProjectWizardProps) {
                     </Label>
                     <Input
                       id="proj-name"
-                      placeholder="e.g. Symaxx Digital, My Brand, Client XYZ"
+                      placeholder="e.g. Website Homepage Video"
                       value={data.name}
                       onChange={e => set("name", e.target.value)}
                       onKeyDown={e => e.key === "Enter" && canNext() && goNext()}
@@ -372,7 +372,7 @@ export default function ProjectWizard({ onClose }: ProjectWizardProps) {
                     </Label>
                     <Input
                       id="proj-url"
-                      placeholder="symaxx.com"
+                      placeholder="example.com"
                       value={data.websiteUrl}
                       onChange={e => set("websiteUrl", e.target.value)}
                       onBlur={e => set("websiteUrl", normaliseUrl(e.target.value))}
@@ -391,7 +391,7 @@ export default function ProjectWizard({ onClose }: ProjectWizardProps) {
                     </Label>
                     <Input
                       id="proj-folder"
-                      placeholder="/Users/maxx/Projects/Symaxx Website"
+                      placeholder="/Users/maxx/Projects/Website"
                       value={data.localFolderPath}
                       onChange={e => set("localFolderPath", e.target.value)}
                       className="h-12 font-mono text-sm"
@@ -491,7 +491,7 @@ export default function ProjectWizard({ onClose }: ProjectWizardProps) {
                     <Label htmlFor="audience" className="text-sm font-semibold">Target audience</Label>
                     <Textarea
                       id="audience"
-                      placeholder="e.g. South African small business owners aged 30–55 who are frustrated with agencies that don't deliver results"
+                      placeholder="e.g. Customers comparing options before they buy"
                       value={data.targetAudience}
                       onChange={e => set("targetAudience", e.target.value)}
                       rows={4}
@@ -506,7 +506,7 @@ export default function ProjectWizard({ onClose }: ProjectWizardProps) {
                     <Label htmlFor="goal" className="text-sm font-semibold">Primary conversion goal</Label>
                     <Textarea
                       id="goal"
-                      placeholder="e.g. Book a free discovery call, Request a proposal, Sign up for a free audit"
+                      placeholder="e.g. Book a consultation, Request a quote, Start a trial"
                       value={data.conversionGoal}
                       onChange={e => set("conversionGoal", e.target.value)}
                       rows={3}

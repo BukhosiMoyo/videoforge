@@ -136,7 +136,7 @@ export default function ScriptStudio() {
             <div className="space-y-1.5">
               <Label>Script Title</Label>
               <Input
-                placeholder="e.g. AI Automation Hub — Main Script"
+                placeholder="e.g. Product Overview Video"
                 value={title}
                 onChange={e => setTitle(e.target.value)}
                 onKeyDown={e => e.key === "Enter" && handleCreate()}

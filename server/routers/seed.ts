@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../_core/trpc";
 import { createProject, createScript, createVideo, getProjects, getVideos } from "../db";
 
@@ -12,6 +12,13 @@ export const seedRouter = router({
    * Idempotent — skips if a video with the same pageSlug already exists.
    */
   importAiAutomationDraft: protectedProcedure.mutation(async ({ ctx }) => {
+    const seedEnabled =
+      process.env.NODE_ENV === "test" ||
+      process.env.VIDEOFORGE_ENABLE_DEMO_SEED === "true";
+    if (!seedEnabled) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Seed route is disabled" });
+    }
+
     const userId = ctx.user.id;
 
     // Check if already seeded

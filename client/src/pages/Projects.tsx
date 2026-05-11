@@ -168,16 +168,16 @@ export default function Projects() {
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
               <Label>Project Name *</Label>
-              <Input placeholder="e.g. AI Automation Hub" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+              <Input placeholder="e.g. Website Homepage Video" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Page Slug</Label>
-                <Input placeholder="ai-automation" value={form.pageSlug} onChange={e => setForm(f => ({ ...f, pageSlug: e.target.value }))} />
+                <Input placeholder="homepage-video" value={form.pageSlug} onChange={e => setForm(f => ({ ...f, pageSlug: e.target.value }))} />
               </div>
               <div className="space-y-1.5">
                 <Label>Page URL</Label>
-                <Input placeholder="https://symaxx.com/..." value={form.pageUrl} onChange={e => setForm(f => ({ ...f, pageUrl: e.target.value }))} />
+                <Input placeholder="https://example.com/..." value={form.pageUrl} onChange={e => setForm(f => ({ ...f, pageUrl: e.target.value }))} />
               </div>
             </div>
             <div className="space-y-1.5">
@@ -195,11 +195,11 @@ export default function Projects() {
             </div>
             <div className="space-y-1.5">
               <Label>Target Audience</Label>
-              <Input placeholder="e.g. South African business owners" value={form.targetAudience} onChange={e => setForm(f => ({ ...f, targetAudience: e.target.value }))} />
+              <Input placeholder="e.g. New customers" value={form.targetAudience} onChange={e => setForm(f => ({ ...f, targetAudience: e.target.value }))} />
             </div>
             <div className="space-y-1.5">
               <Label>Conversion Goal</Label>
-              <Input placeholder="e.g. Book a free consultation" value={form.conversionGoal} onChange={e => setForm(f => ({ ...f, conversionGoal: e.target.value }))} />
+              <Input placeholder="e.g. Book a consultation" value={form.conversionGoal} onChange={e => setForm(f => ({ ...f, conversionGoal: e.target.value }))} />
             </div>
             <div className="space-y-2">
               <Label>Brand Colours</Label>

@@ -1,10 +1,11 @@
 import { trpc } from "@/lib/trpc";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation, useParams } from "wouter";
-import { Map, CheckCircle2, Circle, Clock, Clapperboard, Film, ArrowRight, Zap, Sparkles } from "lucide-react";
+import { CheckCircle2, Clapperboard, Film, ArrowRight, Zap, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import AIScriptGenerationDialog from "@/components/AIScriptGenerationDialog";
+import RoadmapBuilder from "@/components/RoadmapBuilder";
 
 const SCRIPT_STATUS_CONFIG = {
   none:     { label: "No Script",  color: "text-muted-foreground", bg: "bg-muted/50" },
@@ -28,30 +29,23 @@ export default function Roadmap() {
     { projectId },
     { enabled: !!projectId }
   );
-  const utils = trpc.useUtils();
-
-  // Auto-seed roadmap pages for this project on first visit (idempotent — skips if already seeded)
-  const seedMutation = trpc.roadmap.seedForProject.useMutation({
-    onSuccess: () => utils.roadmap.listByProject.invalidate({ projectId }),
-  });
-  const [seedTriggered, setSeedTriggered] = useState(false);
   const [aiDialogPage, setAiDialogPage] = useState<{ id: number; pageName: string; pageUrl: string | null } | null>(null);
-  if (!isLoading && pages.length === 0 && projectId > 0 && !seedTriggered && !seedMutation.isPending) {
-    setSeedTriggered(true);
-    seedMutation.mutate({ projectId });
-  }
+
+  useEffect(() => {
+    setAiDialogPage(null);
+  }, [projectId]);
 
   const complete = pages.filter(p => p.renderStatus === "complete").length;
-  const total = pages.length || 10;
-  const pct = Math.round((complete / total) * 100);
+  const total = pages.length;
+  const pct = total > 0 ? Math.round((complete / total) * 100) : 0;
 
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-6xl mx-auto">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">10-Page Roadmap</h1>
-          <p className="text-muted-foreground text-sm mt-1">Track video production progress across all priority pages</p>
+          <h1 className="text-2xl font-bold tracking-tight">Video Roadmap</h1>
+          <p className="text-muted-foreground text-sm mt-1">Plan and track video production for this project</p>
         </div>
 
       </div>
@@ -88,15 +82,7 @@ export default function Roadmap() {
       {isLoading ? (
         <div className="space-y-3">{[...Array(5)].map((_, i) => <div key={i} className="h-20 shimmer rounded-xl" />)}</div>
       ) : pages.length === 0 ? (
-        <div className="glass-card p-12 text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto">
-            <Map className="w-7 h-7 text-primary" />
-          </div>
-          <div>
-            <h3 className="font-bold text-lg">Roadmap not initialised</h3>
-            <p className="text-sm text-muted-foreground mt-1">Click the button above to load the 10 priority pages for Symaxx.</p>
-          </div>
-        </div>
+        <RoadmapBuilder projectId={projectId} />
       ) : (
         <div className="space-y-3">
           {pages.map((page, index) => {

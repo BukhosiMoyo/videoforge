@@ -13,7 +13,7 @@ const VIRTUAL_BACKGROUNDS = [
   { id: "original",  label: "Keep Original",     preview: null,   desc: "Use your real background as-is" },
   { id: "office",    label: "Modern Office",      preview: "🏢",   desc: "Clean corporate workspace" },
   { id: "studio",    label: "Dark Studio",        preview: "🎬",   desc: "Professional broadcast studio" },
-  { id: "gradient",  label: "Brand Gradient",     preview: "🎨",   desc: "Symaxx brand gradient background" },
+  { id: "gradient",  label: "Brand Gradient",     preview: "🎨",   desc: "Project brand gradient background" },
   { id: "blur",      label: "Blurred Background", preview: "🌫️",   desc: "Subtle blur of your real background" },
 ];
 

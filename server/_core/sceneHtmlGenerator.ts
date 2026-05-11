@@ -53,13 +53,12 @@ export interface SceneHtmlInput {
 // ─── Load theme prompt ────────────────────────────────────────────────────────
 
 function loadThemePrompt(theme: VideoTheme): string {
-  const themeName = theme === "auto" ? "agency" : theme;
+  const themeName = theme === "auto" ? "minimal" : theme;
   const promptPath = path.join(PROMPTS_DIR, `${themeName}.md`);
   if (fs.existsSync(promptPath)) {
     return fs.readFileSync(promptPath, "utf-8");
   }
-  // Fallback to agency
-  const fallbackPath = path.join(PROMPTS_DIR, "agency.md");
+  const fallbackPath = path.join(PROMPTS_DIR, "minimal.md");
   if (fs.existsSync(fallbackPath)) {
     return fs.readFileSync(fallbackPath, "utf-8");
   }
@@ -109,7 +108,7 @@ export async function autoSelectTheme(
 
   const rawChosen = response.choices?.[0]?.message?.content;
   const chosen = (typeof rawChosen === "string" ? rawChosen.trim().toLowerCase() : "") as VideoTheme;
-  return themes.includes(chosen) ? chosen : "agency";
+  return themes.includes(chosen) ? chosen : "minimal";
 }
 
 // ─── Extract website colors ───────────────────────────────────────────────────

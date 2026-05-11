@@ -180,7 +180,7 @@ export default function CreateVideoWizard({ open, onOpenChange, projectId }: Pro
 
   const update = (partial: Partial<WizardData>) => setData(prev => ({ ...prev, ...partial }));
 
-  // Reset on open
+  // Reset on open or project switch.
   useEffect(() => {
     if (open) {
       setStep(1);
@@ -188,7 +188,7 @@ export default function CreateVideoWizard({ open, onOpenChange, projectId }: Pro
       setData(INITIAL_DATA);
       setIsGenerating(false);
     }
-  }, [open]);
+  }, [open, projectId]);
 
   const goNext = () => { setDirection(1); setStep(s => Math.min(s + 1, STEPS.length)); };
   const goPrev = () => { setDirection(-1); setStep(s => Math.max(s - 1, 1)); };
@@ -476,7 +476,7 @@ function Step1Idea({ data, update, roadmapPages }: {
             <Input
               value={data.videoTitle}
               onChange={e => update({ videoTitle: e.target.value })}
-              placeholder="e.g. Why Our Product Saves You 10 Hours a Week"
+              placeholder="e.g. Product Overview Video"
               className="bg-muted/20 border-border/50"
             />
           </div>
@@ -496,7 +496,7 @@ function Step1Idea({ data, update, roadmapPages }: {
           <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Select Roadmap Page</Label>
           {!roadmapPages || roadmapPages.length === 0 ? (
             <div className="p-4 rounded-xl border border-border/50 bg-muted/10 text-center">
-              <p className="text-sm text-muted-foreground">No roadmap pages found. Add pages in the Roadmap section first.</p>
+              <p className="text-sm text-muted-foreground">No roadmap items found. Add items in the Roadmap section first.</p>
             </div>
           ) : (
             <div className="space-y-1.5 max-h-48 overflow-y-auto">

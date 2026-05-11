@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
@@ -81,7 +81,7 @@ export default function ProjectOverview() {
     { icon: Mic2, label: "Voices", desc: "Voice settings", path: "/voices", color: "text-emerald-400" },
     { icon: Zap, label: "Render Queue", desc: `${activeRenders} active`, path: "/render", color: "text-amber-400" },
     { icon: Film, label: "Video Library", desc: `${videos.length} video${videos.length !== 1 ? "s" : ""}`, path: "/library", color: "text-sky-400" },
-    { icon: Map, label: "Roadmap", desc: `${roadmapComplete}/${roadmap.length || 10} complete`, path: "/roadmap", color: "text-violet-400" },
+    { icon: Map, label: "Roadmap", desc: `${roadmapComplete}/${roadmap.length} complete`, path: "/roadmap", color: "text-violet-400" },
     { icon: Clapperboard, label: "Presenter", desc: "Upload & configure", path: "/presenter", color: "text-rose-400" },
   ];
 
@@ -285,6 +285,12 @@ function ContentSuggestionsPanel({
   const [isGenerating, setIsGenerating] = useState(false);
   const [suggestions, setSuggestions] = useState<Array<{ page: string; title: string; hook: string }>>([]);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSuggestions([]);
+    setError(null);
+    setIsGenerating(false);
+  }, [projectId]);
 
   const generateSuggestions = trpc.projects.suggestVideoIdeas.useMutation({
     onMutate: () => { setIsGenerating(true); setError(null); },
