@@ -8,7 +8,26 @@ VideoForge uses MySQL 8+ (or TiDB, which is MySQL-compatible). The schema is man
 
 ## Local Development: Docker MySQL Setup
 
-If you want to run the database locally without a cloud provider, use Docker. Docker Desktop is already installed on the Symaxx Mac.
+If you want to run the database locally without a cloud provider, use Docker.
+
+```bash
+pnpm db:start
+pnpm db:migrate
+```
+
+This uses `docker-compose.yml` and the default local connection string:
+
+```
+DATABASE_URL=mysql://root:videoforge@127.0.0.1:3306/videoforge
+```
+
+To stop the container:
+
+```bash
+pnpm db:stop
+```
+
+Manual Docker equivalent:
 
 ```bash
 # Start a MySQL 8 container

@@ -338,6 +338,7 @@ Return one BeatPlan for every DirectedScene.`,
           },
         },
       },
+      maxTokens: 12000,
     });
 
     const rawContent = response.choices[0]?.message?.content;
@@ -371,4 +372,3 @@ export async function writeBeatPlansMetadata(
   await fs.writeFile(outputPath, `${JSON.stringify(beatPlans, null, 2)}\n`, "utf-8");
   return outputPath;
 }
-

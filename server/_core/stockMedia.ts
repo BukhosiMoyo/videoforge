@@ -9,7 +9,7 @@ const execFile = promisify(execFileCb);
 
 export type StockMediaAsset = {
   type: "video" | "photo";
-  provider: "pexels" | "unsplash";
+  provider: "pexels" | "unsplash" | "local";
   providerId?: string;
   localPath: string;
   posterPath?: string;

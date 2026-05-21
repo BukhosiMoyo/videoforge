@@ -14,7 +14,7 @@ export interface MusicTrack {
 
 export interface BackgroundMusicPlan {
   track: MusicTrack;
-  volume: number; // 0.12 - 0.22
+  volume: number;
   fadeInSeconds: number; // 1.5
   fadeOutSeconds: number; // 2
   loop: boolean;
@@ -31,7 +31,15 @@ export const LOCAL_MUSIC_LIBRARY: MusicTrack[] = [
   { id: "m_minimal_01", title: "Minimal Ambient", mood: "minimal", localPath: path.join(PUBLIC_MUSIC_DIR, "minimal.mp3") },
 ];
 
-export async function selectMusicForStrategy(strategy: VisualStrategy): Promise<BackgroundMusicPlan | null> {
+function hashString(value: string): number {
+  let hash = 0;
+  for (let i = 0; i < value.length; i++) {
+    hash = ((hash << 5) - hash + value.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash);
+}
+
+export async function selectMusicForStrategy(strategy: VisualStrategy, seedText = ""): Promise<BackgroundMusicPlan | null> {
   const tone = strategy.brandTone?.toLowerCase() || "";
   const visual = strategy.visualLanguage?.join(" ").toLowerCase() || "";
   const text = `${tone} ${visual}`;
@@ -50,8 +58,16 @@ export async function selectMusicForStrategy(strategy: VisualStrategy): Promise<
     selectedMood = "minimal";
   }
 
-  const tracks = LOCAL_MUSIC_LIBRARY.filter(t => t.mood === selectedMood);
-  let track = tracks.length > 0 ? tracks[Math.floor(Math.random() * tracks.length)] : LOCAL_MUSIC_LIBRARY[0];
+  const preferredTracks = LOCAL_MUSIC_LIBRARY.filter(t => t.mood === selectedMood);
+  const seed = hashString(`${selectedMood}:${seedText}:${strategy.brandTone ?? ""}:${strategy.visualLanguage?.join("|") ?? ""}`);
+  let candidates = preferredTracks.length > 0 ? preferredTracks : LOCAL_MUSIC_LIBRARY;
+
+  if (preferredTracks.length <= 1 && LOCAL_MUSIC_LIBRARY.length > 1) {
+    const alternate = LOCAL_MUSIC_LIBRARY[seed % LOCAL_MUSIC_LIBRARY.length];
+    candidates = alternate ? [alternate] : candidates;
+  }
+
+  const track = candidates[seed % candidates.length] ?? LOCAL_MUSIC_LIBRARY[0];
 
   // Validate the file exists, if not, skip background music gracefully
   try {
@@ -63,7 +79,7 @@ export async function selectMusicForStrategy(strategy: VisualStrategy): Promise<
 
   return {
     track,
-    volume: 0.15, // Default safe volume that ducks under narration
+    volume: 0.08,
     fadeInSeconds: 1.5,
     fadeOutSeconds: 2.0,
     loop: true,

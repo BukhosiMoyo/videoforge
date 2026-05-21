@@ -22,16 +22,15 @@ This application was designed and built by **Manus AI** in collaboration with th
 
 ## Quick Start
 
-**Prerequisites:** Node.js 22+, pnpm, a running MySQL database (see `docs/DATABASE.md` for Docker setup), and the environment variables listed below.
+**Prerequisites:** Node.js 22+, pnpm 10+, Docker Desktop, and the environment variables listed in `.env.example`.
 
 ```bash
 # 1. Install dependencies
 cd /path/to/videoforge
 pnpm install
 
-# 2. Set up environment variables
-cp .env.example .env
-# Fill in DATABASE_URL and other required values
+# 2. Create .env, start Docker MySQL, and run migrations
+pnpm setup:local
 
 # 3. Run the development server
 pnpm dev
@@ -40,7 +39,7 @@ pnpm dev
 # Navigate to http://localhost:3000
 ```
 
-The app uses Manus OAuth for authentication. On first login, the owner account is automatically promoted to admin role.
+For local use, choose **Local Dev Auto-Login**. Manus OAuth can still be used when `VITE_OAUTH_PORTAL_URL`, `OAUTH_SERVER_URL`, and `VITE_APP_ID` are configured.
 
 ---
 

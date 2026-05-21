@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { protectedProcedure, router } from "../_core/trpc";
-import { createRoadmapPage, getRoadmapPages, getRoadmapPagesByProject, updateRoadmapPage } from "../db";
+import { createRoadmapPage, getRoadmapPages, getRoadmapPagesByProject, getVideosByProject, updateRoadmapPage } from "../db";
 import {
   requireProjectAccess,
   requireRoadmapPageAccess,
@@ -11,11 +11,15 @@ import {
   fetchSitemapUrls,
   generateIdeaRoadmapSuggestions,
   generateWebsiteRoadmapSuggestions,
+  normalizeComparableUrl,
   normalizeIdeaLines,
   normalizeWebsiteUrl,
+  parseSitemapXml,
   slugFromPageUrlOrTitle,
 } from "../_core/roadmapBuilder";
 import { buildProjectVideoContext } from "../_core/projectContext";
+
+const MAX_UPLOADED_SITEMAP_XML_LENGTH = 512 * 1024;
 
 const suggestionInput = roadmapSuggestionSchema.extend({
   pageUrl: z.string().max(512).optional().transform((value) => value?.trim() || undefined),
@@ -54,8 +58,27 @@ export const roadmapRouter = router({
     .input(z.object({ projectId: z.number() }))
     .query(async ({ ctx, input }) => {
       await requireProjectAccess(input.projectId, ctx.user.id);
-      const pages = await getRoadmapPagesByProject(input.projectId);
-      return pages.filter((page) => page.userId === ctx.user.id && page.projectId === input.projectId);
+      const [pages, videos] = await Promise.all([
+        getRoadmapPagesByProject(input.projectId),
+        getVideosByProject(input.projectId, "active"),
+      ]);
+      const scopedVideos = videos.filter((video) => video.userId === ctx.user.id && video.projectId === input.projectId);
+      const videosById = new Map(scopedVideos.map((video) => [video.id, video]));
+      const videosBySlug = new Map(
+        scopedVideos
+          .filter((video) => video.pageSlug)
+          .map((video) => [video.pageSlug, video])
+      );
+      return pages
+        .filter((page) => page.userId === ctx.user.id && page.projectId === input.projectId)
+        .map((page) => ({
+          ...page,
+          video: page.videoId
+            ? videosById.get(page.videoId) ?? null
+            : page.pageSlug
+              ? videosBySlug.get(page.pageSlug) ?? null
+              : null,
+        }));
     }),
 
   seedForProject: protectedProcedure
@@ -82,6 +105,53 @@ export const roadmapRouter = router({
         projectName: project.name,
         websiteUrl: normalizedUrl,
         pageUrls,
+        targetAudience: project.targetAudience,
+        conversionGoal: project.conversionGoal,
+        tone: project.tone,
+        projectContext,
+      });
+    }),
+
+  suggestFromSitemapUpload: protectedProcedure
+    .input(z.object({
+      projectId: z.number(),
+      sitemapXml: z.string().min(1).max(MAX_UPLOADED_SITEMAP_XML_LENGTH),
+      websiteUrl: z.string().optional(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await requireProjectAccess(input.projectId, ctx.user.id);
+      const pageUrls = parseSitemapXml(input.sitemapXml);
+      if (pageUrls.length === 0) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "No page URLs found in sitemap" });
+      }
+
+      const existing = await getRoadmapPagesByProject(input.projectId);
+      const existingUrls = new Set(
+        existing
+          .filter((page) => page.userId === ctx.user.id && page.projectId === input.projectId && page.pageUrl)
+          .flatMap((page) => {
+            try {
+              return [normalizeComparableUrl(page.pageUrl as string)];
+            } catch {
+              return [];
+            }
+          })
+      );
+      const newPageUrls = pageUrls
+        .filter((url) => !existingUrls.has(normalizeComparableUrl(url)))
+        .slice(0, 40);
+
+      if (newPageUrls.length === 0) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "No new sitemap pages found" });
+      }
+
+      const projectContext = await buildProjectVideoContext(input.projectId, ctx.user.id);
+      const websiteUrl = input.websiteUrl?.trim() || project.websiteUrl?.trim() || pageUrls[0];
+      const normalizedUrl = normalizeWebsiteUrl(websiteUrl).toString();
+      return generateWebsiteRoadmapSuggestions({
+        projectName: project.name,
+        websiteUrl: normalizedUrl,
+        pageUrls: newPageUrls,
         targetAudience: project.targetAudience,
         conversionGoal: project.conversionGoal,
         tone: project.tone,

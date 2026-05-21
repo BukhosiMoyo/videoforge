@@ -144,11 +144,31 @@ export const renderJobs = mysqlTable("renderJobs", {
   // Visual theme and branding
   theme: mysqlEnum("theme", ["agency", "tech", "cinematic", "bold", "educational", "neon", "minimal", "auto"]).default("auto"),
   websiteUrl: varchar("websiteUrl", { length: 512 }),
+  localMediaAssetIds: json("localMediaAssetIds").$type<number[]>(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });
 export type RenderJob = typeof renderJobs.$inferSelect;
 export type InsertRenderJob = typeof renderJobs.$inferInsert;
+
+// ─── Project Media Assets ───────────────────────────────────────────────────
+
+export const projectMediaAssets = mysqlTable("projectMediaAssets", {
+  id: int("id").autoincrement().primaryKey(),
+  projectId: int("projectId").notNull(),
+  userId: int("userId").notNull(),
+  type: mysqlEnum("type", ["image", "video"]).notNull(),
+  originalName: varchar("originalName", { length: 255 }).notNull(),
+  mimeType: varchar("mimeType", { length: 128 }),
+  localPath: text("localPath").notNull(),
+  posterPath: text("posterPath"),
+  fileSizeMb: float("fileSizeMb"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type ProjectMediaAsset = typeof projectMediaAssets.$inferSelect;
+export type InsertProjectMediaAsset = typeof projectMediaAssets.$inferInsert;
 
 // ─── Videos ──────────────────────────────────────────────────────────────────
 
@@ -167,6 +187,9 @@ export const videos = mysqlTable("videos", {
   voiceId: varchar("voiceId", { length: 64 }),
   pageSlug: varchar("pageSlug", { length: 128 }),
   notes: text("notes"),
+  youtubeTitle: varchar("youtubeTitle", { length: 255 }),
+  youtubeDescription: text("youtubeDescription"),
+  status: mysqlEnum("status", ["active", "archived"]).default("active"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });

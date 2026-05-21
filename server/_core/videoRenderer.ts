@@ -11,6 +11,7 @@
 import { exec as execCb } from "child_process";
 import { promisify } from "util";
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
 import { pathToFileURL } from "url";
 import { ENV } from "./env.js";
@@ -35,6 +36,7 @@ const AUDIO_DIR = path.join(OUTPUT_DIR, "audio");
 const FRAMES_DIR = path.join(OUTPUT_DIR, "frames");
 const TEMP_DIR = path.join(OUTPUT_DIR, "temp");
 const RENDER_METADATA_DIR = path.join(OUTPUT_DIR, "render-metadata");
+const MAX_VISUAL_SEGMENT_SECONDS = 5;
 
 // Ensure directories exist
 async function ensureDirs() {
@@ -53,6 +55,11 @@ export interface Scene {
   visualNotes?: string | null;
   position: number;
   durationSeconds?: number | null;
+  layoutHint?: string | null;
+  visualSegmentIndex?: number | null;
+  visualSegmentCount?: number | null;
+  beatCardOffset?: number | null;
+  originalSceneId?: number | null;
 }
 
 export interface RenderOptions {
@@ -112,6 +119,30 @@ export interface ScenePreviewResult {
     localPath: string;
     posterPath?: string;
   } | null;
+}
+
+export interface SceneMotionPreviewOptions {
+  scenes: Scene[];
+  format: "16:9" | "9:16" | "1:1";
+  outputDir: string;
+  projectName?: string;
+  brandPrimary?: string;
+  brandSecondary?: string;
+  logoUrl?: string;
+  websiteUrl?: string;
+  contactPhone?: string;
+  secondsPerScene?: number;
+  maxScenes?: number;
+  useStockMedia?: boolean;
+  combineClips?: boolean;
+  onProgress?: (message: string) => void;
+}
+
+export interface SceneMotionPreviewResult {
+  sceneId: number;
+  sceneIndex: number;
+  title: string;
+  path: string;
 }
 
 async function pMap<T, R>(items: T[], concurrency: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
@@ -222,22 +253,37 @@ export async function generateTTSAudio(
   const apiKey = ENV.openAiApiKey;
   if (!apiKey) throw new Error("OpenAI API key not configured. Set OPENAI_API in .env");
 
-  const voiceMap: Record<string, string> = {
-    am_onyx: "cedar",
-    am_liam: "marin",
+  const supportedVoices = new Set([
+    "alloy",
+    "ash",
+    "ballad",
+    "coral",
+    "echo",
+    "fable",
+    "onyx",
+    "nova",
+    "sage",
+    "shimmer",
+    "verse",
+    "marin",
+    "cedar",
+  ]);
+  const legacyVoiceMap: Record<string, string> = {
+    am_onyx: "onyx",
+    am_liam: "coral",
     bm_george: "cedar",
-    bm_daniel: "marin",
-    bm_lewis: "cedar",
-    af_sarah: "marin",
-    af_nicole: "marin",
-    bf_emma: "marin",
+    bm_daniel: "echo",
+    bm_lewis: "ash",
+    af_sarah: "nova",
+    af_nicole: "coral",
+    bf_emma: "shimmer",
   };
 
-  const openAiVoice = voiceMap[voiceId] || "marin";
+  const openAiVoice = legacyVoiceMap[voiceId] || (supportedVoices.has(voiceId) ? voiceId : "coral");
   const ttsInstructions = [
-    "Speak like a confident senior brand narrator for a polished business video.",
-    "Use natural pacing, clear articulation, warm authority, and subtle emotional emphasis.",
-    "Avoid sounding robotic, rushed, theatrical, or overly salesy.",
+    "Speak like a warm, conversational human marketing consultant advising a business owner.",
+    "Use natural pacing, varied intonation, small pauses, clear articulation, and relaxed confidence.",
+    "Avoid robotic delivery, announcer cadence, rushing, theatrical emphasis, or an overly salesy tone.",
   ].join(" ");
 
   const response = await fetch("https://api.openai.com/v1/audio/speech", {
@@ -251,7 +297,7 @@ export async function generateTTSAudio(
       input: text,
       voice: openAiVoice,
       instructions: ttsInstructions,
-      speed: Math.max(0.85, Math.min(1.25, speed)),
+      speed: Math.max(0.8, Math.min(1.15, speed)),
       response_format: "mp3",
     }),
   });
@@ -275,6 +321,27 @@ async function getAudioDuration(filePath: string): Promise<number> {
 
 // ─── Puppeteer Screenshot Renderer ──────────────────────────────────────────
 
+function isTransientScreenshotError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /Target closed|Protocol error|Session closed|Navigation timeout|Connection closed/i.test(message);
+}
+
+async function retryTransientScreenshotWork<T>(label: string, work: () => Promise<T>): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await work();
+    } catch (error) {
+      lastError = error;
+      if (attempt === 3 || !isTransientScreenshotError(error)) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[render] ${label} failed on attempt ${attempt}/3, retrying: ${message}`);
+      await new Promise((resolve) => setTimeout(resolve, attempt * 2_000));
+    }
+  }
+  throw lastError;
+}
+
 async function renderHTMLToVideoSegment(
   html: string,
   audioPath: string,
@@ -294,7 +361,14 @@ async function renderHTMLToVideoSegment(
 
   const browser = await puppeteer.default.launch({
     headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-gpu", "--allow-file-access-from-files"],
+    protocolTimeout: 120_000,
+    args: [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--allow-file-access-from-files",
+    ],
   });
 
   try {
@@ -366,7 +440,14 @@ async function renderHTMLToSilentVideoSegment(
 
   const browser = await puppeteer.default.launch({
     headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-gpu", "--allow-file-access-from-files"],
+    protocolTimeout: 120_000,
+    args: [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--allow-file-access-from-files",
+    ],
   });
 
   try {
@@ -429,7 +510,10 @@ async function seekPageVideos(page: any, seconds: number): Promise<void> {
             return;
           }
           const maxTime = Math.max(video.duration - 0.05, 0);
-          const target = Math.min(Math.max(${JSON.stringify(seconds)} % video.duration, 0), maxTime);
+          const offset = Number(video.dataset.clipOffset || 0);
+          const speed = Number(video.dataset.clipSpeed || 0.72);
+          const requested = offset + (${JSON.stringify(seconds)} * speed);
+          const target = Math.min(Math.max(requested, 0), maxTime);
           if (Math.abs(video.currentTime - target) < 0.04 && video.readyState >= 2) {
             finish();
             return;
@@ -508,7 +592,9 @@ async function assembleVideo(
   await fs.mkdir(concatDir, { recursive: true });
 
   const concatListPath = path.join(concatDir, "concat_list.txt");
-  const concatContent = segmentPaths.map((p) => `file '${p}'`).join("\n");
+  const concatContent = segmentPaths
+    .map((p) => `file '${path.resolve(p).replace(/\\/g, "/").replace(/'/g, "'\\''")}'`)
+    .join("\n");
   await fs.writeFile(concatListPath, concatContent);
 
   const start = nowMs();
@@ -552,8 +638,7 @@ async function assembleVideo(
       );
     } catch (err) {
       console.warn("[assembleVideo] Failed to mix background music, falling back to original narration.", err);
-      // Fallback to simple copy
-      await execAsync(`cp "${tempVideoPath}" "${outputPath}"`);
+      await fs.copyFile(tempVideoPath, outputPath);
     }
   }
 
@@ -606,6 +691,7 @@ function generateOutroHTML(
   const brandName = escapeHtml(outro.brandName);
   const ctaText = escapeHtml(outro.ctaText);
   const website = outro.websiteUrl ? escapeHtml(outro.websiteUrl.replace(/^https?:\/\//i, "").replace(/\/$/, "")) : "";
+  const phone = outro.contactPhone ? escapeHtml(outro.contactPhone) : "";
   const socials = (outro.socialLinks ?? []).slice(0, 4);
   const socialText = socials
     .map(link => escapeHtml(link.label || link.platform))
@@ -630,6 +716,8 @@ function generateOutroHTML(
   h1 { font-size:${headlineSize}px; line-height:1.02; font-weight:950; max-width:${Math.round(width * (isPortrait ? 0.85 : isSquare ? 0.75 : 0.6))}px; text-wrap:balance; }
   .cta { display:inline-flex; align-items:center; justify-content:center; min-height:${Math.round(height * 0.06)}px; padding:0 ${Math.round(width * (isPortrait ? 0.06 : 0.03))}px; border-radius:999px; background:linear-gradient(135deg,var(--primary),var(--secondary)); color:#fff; font-size:${small}px; font-weight:900; box-shadow:0 22px 70px ${primary}55; }
   .website { font-size:${small}px; color:rgba(226,232,240,.9); font-weight:750; }
+  .contact { display:flex; justify-content:center; gap:${Math.round(width * 0.018)}px; flex-wrap:wrap; font-size:${small}px; color:rgba(226,232,240,.9); font-weight:800; }
+  .contact span + span:before { content:""; display:inline-block; width:5px; height:5px; margin:0 ${Math.round(width * 0.012)}px ${Math.round(height * 0.004)}px 0; border-radius:50%; background:rgba(255,255,255,.36); vertical-align:middle; }
   .socials { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:${Math.round(width * 0.014)}px; color:rgba(226,232,240,.72); font-size:${Math.round(small * .78)}px; font-weight:750; }
   .socials span { width:5px; height:5px; border-radius:50%; background:rgba(255,255,255,.36); display:inline-block; }
   @keyframes atmosphere { from { transform:scale(1) rotate(0deg); } to { transform:scale(1.08) rotate(4deg); } }
@@ -641,7 +729,7 @@ function generateOutroHTML(
       ${logoMarkup}
       <h1>${ctaText}</h1>
       <div class="cta">${website ? "Visit Website" : "Get Started"}</div>
-      ${website ? `<div class="website">${website}</div>` : ""}
+      ${(website || phone) ? `<div class="contact">${website ? `<span>${website}</span>` : ""}${phone ? `<span>${phone}</span>` : ""}</div>` : ""}
       ${socialText ? `<div class="socials">${socialText}</div>` : ""}
     </section>
   </main>
@@ -776,8 +864,9 @@ function generateMediaSceneHTML(
     source = `${mediaBaseUrl}/${relPath}`;
   }
 
-  const mediaTag = isVideo 
-    ? `<video class="bg-media" src="${source}" autoplay loop muted playsinline></video>` 
+  const clipOffset = sceneIndex * 1.7;
+  const mediaTag = isVideo
+    ? `<video class="bg-media" src="${source}" data-clip-offset="${clipOffset.toFixed(2)}" data-clip-speed="0.62" muted playsinline preload="auto"></video>`
     : `<img class="bg-media" src="${source}" alt="" />`;
   const headlineSize = Math.round(width * (format === "9:16" ? 0.06 : 0.044));
   const small = Math.round(width * 0.011);
@@ -829,20 +918,42 @@ function findBeatCopyPlanForScene(scene: Scene, beatCopyPlans: BeatCopyPlan[] = 
   return beatCopyPlans.find(plan => plan.sceneId === scene.id) ?? null;
 }
 
-function findBeatCopy(beat: VisualBeat, beatCopyPlan: BeatCopyPlan | null): BeatCopy | null {
-  return beatCopyPlan?.beatCopies.find(copy => copy.beatId === beat.beatId) ?? null;
+function normalizeBeatId(value: string | undefined): string {
+  return (value || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
-type BeatLayoutMode = "split-left-copy" | "split-right-copy" | "image-card-focus" | "clean-stat-card" | "comment-focus" | "cta-focus";
+function findBeatCopy(beat: VisualBeat, beatCopyPlan: BeatCopyPlan | null, beatIndex = 0): BeatCopy | null {
+  if (!beatCopyPlan) return null;
+  const target = normalizeBeatId(beat.beatId);
+  return beatCopyPlan.beatCopies.find(copy => normalizeBeatId(copy.beatId) === target) ??
+    beatCopyPlan.beatCopies[beatIndex] ??
+    null;
+}
 
-const beatLayoutModes: BeatLayoutMode[] = [
-  "split-left-copy",
-  "split-right-copy",
-  "image-card-focus",
-  "clean-stat-card",
-  "comment-focus",
-  "cta-focus",
-];
+type SceneTemplate =
+  | "question-hero"
+  | "agent-workflow"
+  | "media-left"
+  | "media-right"
+  | "media-band"
+  | "checklist"
+  | "metrics"
+  | "report"
+  | "icon-grid"
+  | "icon-showcase"
+  | "process"
+  | "process-media"
+  | "comparison"
+  | "cta";
+
+type RenderedBeatCard = {
+  iconType: VisualBeat["overlayIdeas"][number]["type"];
+  iconName: string;
+  tag: string;
+  headline: string;
+  supportText: string;
+  usedCopy: boolean;
+};
 
 function fallbackVisualCopy(index: number): BeatCopy {
   const variants: BeatCopy[] = [
@@ -878,12 +989,16 @@ function fallbackVisualCopy(index: number): BeatCopy {
   return variants[index % variants.length] ?? variants[0];
 }
 
-function copyText(value: string | undefined, fallback: string, addPeriod = true): string {
+function copyText(value: string | undefined, fallback: string, addPeriod = true, wordLimit = 8): string {
   const cleaned = (value || fallback)
     .replace(/\b(scene|slide|chapter|section|beat)\s*\d*\b/gi, "")
+    .replace(/\b(show animated dashboards?:?)\b/gi, "performance dashboards")
+    .replace(/\b(dynamic footage of|footage of|shot of)\b/gi, "")
+    .replace(/\b(show|display|use|animate|animated|overlay|background|foreground|camera|clip|b-roll|broll)\b/gi, "")
+    .replace(/[:;()[\]{}"“”]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const words = cleaned.split(" ").filter(Boolean).slice(0, 8);
+  const words = cleaned.split(" ").filter(Boolean).slice(0, wordLimit);
   const text = words.join(" ").trim() || fallback;
   if (!addPeriod || /[.!?]$/.test(text)) return text;
   return `${text}.`;
@@ -898,75 +1013,164 @@ function chooseBeatOverlay(beat: VisualBeat, sceneIndex: number): VisualBeat["ov
   };
 }
 
-function chooseBeatLayoutMode(beatPlan: BeatPlan, sceneIndex: number): BeatLayoutMode {
+function sceneText(scene: Scene, beatPlan?: BeatPlan | null): string {
+  return [
+    scene.title,
+    scene.narration,
+    scene.visualNotes ?? "",
+    beatPlan?.scenePurpose ?? "",
+    ...(beatPlan?.beats ?? []).flatMap(beat => [
+      beat.intent,
+      beat.visualAction,
+      beat.composition,
+      ...beat.overlayIdeas.map(overlay => overlay.description),
+    ]),
+  ].join(" ").toLowerCase();
+}
+
+function hasExplicitAiAgentIntent(text: string): boolean {
+  return /\b(ai agents?|custom ai|ai automation|automation hub|digital worker|agent-at-work)\b/.test(text);
+}
+
+function chooseSceneTemplate(
+  scene: Scene,
+  sceneIndex: number,
+  totalScenes: number,
+  beatPlan: BeatPlan,
+  media: StockMediaAsset | null
+): SceneTemplate {
+  const text = sceneText(scene, beatPlan);
+  const hintedTemplate = scene.layoutHint as SceneTemplate | undefined;
+  if (hintedTemplate && [
+    "question-hero",
+    "agent-workflow",
+    "media-left",
+    "media-right",
+    "media-band",
+    "checklist",
+    "metrics",
+    "report",
+    "icon-grid",
+    "icon-showcase",
+    "process",
+    "process-media",
+    "comparison",
+    "cta",
+  ].includes(hintedTemplate)) {
+    if (hintedTemplate === "agent-workflow" && !hasExplicitAiAgentIntent(text)) {
+      return "process-media";
+    }
+    return hintedTemplate;
+  }
+
   const overlayTypes = beatPlan.beats.flatMap(beat => beat.overlayIdeas.map(overlay => overlay.type));
-  if (overlayTypes.includes("cta")) return "cta-focus";
-  if (overlayTypes.includes("comment_bubble")) return "comment-focus";
-  if (overlayTypes.includes("chart")) return "clean-stat-card";
-  return beatLayoutModes[sceneIndex % 3] ?? "split-left-copy";
+  const isLast = sceneIndex === totalScenes - 1;
+
+  if (isLast) {
+    return "cta";
+  }
+
+  if (sceneIndex === 0 || /\?/.test(scene.title) || /\b(hook|question|struggle|problem|challenge|stuck)\b/.test(text)) {
+    return "question-hero";
+  }
+
+  if (/\b(report|dashboard|performance|metric|analytics|results|roi)\b/.test(text)) {
+    return sceneIndex % 2 === 0 ? "report" : "metrics";
+  }
+
+  if (/\b(growth|conversion|lead quality|cost|value|pricing|revenue)\b/.test(text) || overlayTypes.includes("chart")) {
+    return sceneIndex % 3 === 1 ? (media ? "media-band" : "icon-showcase") : "metrics";
+  }
+
+  if (/\b(step|process|workflow|system|automation|pipeline|journey|approach|strategy|strategic|integration|support)\b/.test(text)) {
+    return sceneIndex % 2 === 0 ? "process-media" : "process";
+  }
+
+  if (hasExplicitAiAgentIntent(text)) {
+    return "agent-workflow";
+  }
+
+  if (/\b(before|after|different|instead|compare|versus)\b/.test(text)) {
+    return "comparison";
+  }
+
+  if (/\b(point|list|check|benefit|feature|include|service|offer)\b/.test(text) || beatPlan.beats.length >= 3) {
+    return sceneIndex % 2 === 0 ? "icon-showcase" : "checklist";
+  }
+
+  if (!media || /\b(ai|agent|automation|idea|strategy|brand|social|email)\b/.test(text)) {
+    return sceneIndex % 2 === 0 ? "icon-showcase" : "icon-grid";
+  }
+
+  const fallbackCycle: SceneTemplate[] = ["media-right", "media-left", "media-band"];
+  return fallbackCycle[sceneIndex % fallbackCycle.length];
 }
 
-function renderCleanBeatSupport(
-  overlay: VisualBeat["overlayIdeas"][number],
-  beatCopy: BeatCopy,
-  beatIndex: number
-): string {
-  const fallback = fallbackVisualCopy(beatIndex);
-  const headline = escapeHtml(copyText(
-    overlay.type === "chart" ? beatCopy.statLabel : overlay.type === "comment_bubble" ? beatCopy.commentBubble : overlay.type === "cta" ? beatCopy.ctaText : beatCopy.uiLabel,
-    beatCopy.supportText || beatCopy.headline || fallback.supportText || "Clear content. Better momentum."
-  ));
-
-  if (overlay.type === "chart") {
-    return `
-      <div class="beat-support stat-support">
-        <strong>${headline}</strong>
-        <div class="stat-bars"><i></i><i></i><i></i></div>
-      </div>`;
+function renderPanelIcon(type: string): string {
+  if (type === "bot") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 7V4"/><path d="M8 13h.01"/><path d="M16 13h.01"/><path d="M9 18v2"/><path d="M15 18v2"/></svg>`;
   }
-
-  if (overlay.type === "comment_bubble") {
-    return `
-      <div class="beat-support comment-support">
-        <span></span>
-        <strong>${headline}</strong>
-      </div>`;
+  if (type === "calendar") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4"/><path d="M16 3v4"/><path d="M4 10h16"/><path d="M8 14h3"/><path d="M13 14h3"/></svg>`;
   }
-
-  if (overlay.type === "cta") {
-    return `
-      <div class="beat-support cta-support">
-        <strong>${headline}</strong>
-        <em>Book a consultation</em>
-      </div>`;
+  if (type === "database") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v6c0 1.7 3.1 3 7 3s7-1.3 7-3V5"/><path d="M5 11v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>`;
   }
-
-  if (overlay.type === "icon") {
-    return `
-      <div class="beat-support icon-support">
-        <div><i></i><i></i><i></i></div>
-        <strong>${headline}</strong>
-      </div>`;
+  if (type === "chat") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H8l-5 3 2-5a8 8 0 1 1 16-6Z"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>`;
   }
-
-  if (overlay.type === "shape") {
-    return `
-      <div class="shape-accent shape-${beatIndex + 1}"><i></i><i></i></div>`;
+  if (type === "team") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 11a4 4 0 1 0-8 0"/><path d="M4 20a8 8 0 0 1 16 0"/><path d="M17 7a3 3 0 0 1 3 3"/><path d="M20 20a6 6 0 0 0-3-5"/></svg>`;
   }
-
-  return `
-    <div class="beat-support card-support">
-      <strong>${headline}</strong>
-      <span>${beatIndex % 2 === 0 ? "Built to stay visible." : "Designed to keep moving."}</span>
-    </div>`;
+  if (type === "workflow") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="6" height="6" rx="1"/><rect x="15" y="4" width="6" height="6" rx="1"/><rect x="9" y="15" width="6" height="6" rx="1"/><path d="M9 7h6"/><path d="M18 10v2a3 3 0 0 1-3 3"/><path d="M6 10v2a3 3 0 0 0 3 3"/></svg>`;
+  }
+  if (type === "target") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 2v4"/><path d="M22 12h-4"/><path d="M12 22v-4"/><path d="M2 12h4"/></svg>`;
+  }
+  if (type === "website") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18"/><path d="M7 13h5"/><path d="M7 16h9"/></svg>`;
+  }
+  if (type === "spark") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18"/><path d="M3 12h18"/><path d="m6 6 12 12"/><path d="m18 6-12 12"/></svg>`;
+  }
+  if (type === "chart") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5"/><path d="M4 19h16"/><path d="m7 15 3-3 3 2 5-7"/></svg>`;
+  }
+  if (type === "comment_bubble") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H8l-5 3 2-5a8 8 0 1 1 16-6Z"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>`;
+  }
+  if (type === "cta") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/><path d="M5 5v14"/></svg>`;
+  }
+  if (type === "icon") {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18"/><path d="M3 12h18"/><path d="m6 6 12 12"/><path d="m18 6-12 12"/></svg>`;
+  }
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 6-11 11-5-5"/></svg>`;
 }
 
-function renderBeatLayers(
+function chooseSemanticIcon(cardText: string, sceneIndex: number, beatIndex: number): string {
+  const text = cardText.toLowerCase();
+  if (/\b(ai|agent|automation|automate|smart)\b/.test(text)) return "bot";
+  if (/\b(chat|customer|inquir|message|response|reply)\b/.test(text)) return "chat";
+  if (/\b(appointment|booking|schedule|calendar)\b/.test(text)) return "calendar";
+  if (/\b(data|dashboard|organizing|report|database)\b/.test(text)) return "database";
+  if (/\b(workflow|process|integrat|system|pipeline)\b/.test(text)) return "workflow";
+  if (/\b(team|support|collabor|people|hands-on)\b/.test(text)) return "team";
+  if (/\b(growth|result|performance|metric|scale|faster|overhead)\b/.test(text)) return "chart";
+  if (/\b(visit|website|site|page)\b/.test(text)) return "website";
+  if (/\b(target|lead|conversion|action)\b/.test(text)) return "target";
+  const cycle = ["workflow", "bot", "chart", "chat", "calendar", "database", "team", "target"];
+  return cycle[(sceneIndex + beatIndex) % cycle.length] ?? "workflow";
+}
+
+function buildBeatCards(
   beatPlan: BeatPlan,
   sceneIndex: number,
-  beatCopyPlan: BeatCopyPlan | null
+  beatCopyPlan: BeatCopyPlan | null,
+  beatCardOffset = 0
 ): {
-  html: string;
+  cards: RenderedBeatCard[];
   overlaysGenerated: number;
   overlayTypes: string[];
   overlaysKept: number;
@@ -974,40 +1178,54 @@ function renderBeatLayers(
   copySimplified: boolean;
   beatCopyUsed: boolean;
 } {
-  const beats = beatPlan.beats.slice(0, 4);
+  const orderedBeats = beatPlan.beats.length
+    ? [...beatPlan.beats.slice(beatCardOffset), ...beatPlan.beats.slice(0, beatCardOffset)]
+    : beatPlan.beats;
+  const beats = orderedBeats.slice(0, 3);
   const overlayTypes = new Set<string>();
   let overlaysGenerated = 0;
   let overlaysRemoved = 0;
   let copySimplified = false;
   let beatCopyUsed = false;
 
-  const html = beats.map((beat, beatIndex) => {
+  const cards = beats.map((beat, beatIndex): RenderedBeatCard => {
     const overlay = chooseBeatOverlay(beat, sceneIndex);
     const fallbackCopy = fallbackVisualCopy(beatIndex);
-    const beatCopy = findBeatCopy(beat, beatCopyPlan) ?? { ...fallbackCopy, beatId: beat.beatId };
-    beatCopyUsed = beatCopyUsed || Boolean(findBeatCopy(beat, beatCopyPlan));
-    const headline = copyText(beatCopy.headline, fallbackCopy.headline || "Stay visible.");
-    copySimplified = copySimplified || !findBeatCopy(beat, beatCopyPlan);
+    const sourceBeatIndex = beatPlan.beats.findIndex(item => item.beatId === beat.beatId);
+    const matchedBeatCopy = findBeatCopy(beat, beatCopyPlan, sourceBeatIndex >= 0 ? sourceBeatIndex : beatIndex);
+    const beatCopy = matchedBeatCopy ?? { ...fallbackCopy, beatId: beat.beatId };
+    beatCopyUsed = beatCopyUsed || Boolean(matchedBeatCopy);
+    const headline = copyText(beatCopy.headline, fallbackCopy.headline || "Stay visible.", false, 5);
+    const supportText = copyText(
+      beatCopy.supportText ||
+        beatCopy.statLabel ||
+        beatCopy.ctaText ||
+        beatCopy.commentBubble ||
+        beatCopy.uiLabel,
+      fallbackCopy.supportText || "One clear supporting point.",
+      true,
+      6
+    );
+    const tag = copyText(beatCopy.tagText, fallbackCopy.tagText || `Point ${beatIndex + 1}`, false, 2);
+    copySimplified = copySimplified || !matchedBeatCopy || headline !== (beatCopy.headline || fallbackCopy.headline);
     overlaysRemoved += Math.max(0, beat.overlayIdeas.filter(item => item.type !== "none").length - 1);
     if (overlay.type !== "none") {
       overlaysGenerated += 1;
       overlayTypes.add(overlay.type);
     }
 
-    const delay = (0.15 + beatIndex * 1.65).toFixed(2);
-    const support = overlay.type === "none" ? "" : renderCleanBeatSupport(overlay, beatCopy, beatIndex);
-    return `
-      <div class="beat-phase beat-${beatIndex + 1}" style="--beat-delay:${delay}s;">
-        <div class="beat-copy-block">
-          <span>${escapeHtml(copyText(beatCopy.tagText, fallbackCopy.tagText || "Focus", false))}</span>
-          <strong>${escapeHtml(headline)}</strong>
-        </div>
-        ${support}
-      </div>`;
-  }).join("");
+    return {
+      iconType: overlay.type,
+      iconName: chooseSemanticIcon(`${headline} ${supportText} ${tag} ${beat.intent} ${beat.visualAction}`, sceneIndex, beatIndex),
+      tag,
+      headline,
+      supportText,
+      usedCopy: Boolean(matchedBeatCopy),
+    };
+  });
 
   return {
-    html,
+    cards,
     overlaysGenerated,
     overlayTypes: Array.from(overlayTypes),
     overlaysKept: overlaysGenerated,
@@ -1015,6 +1233,360 @@ function renderBeatLayers(
     copySimplified,
     beatCopyUsed,
   };
+}
+
+function renderInfoCards(cards: RenderedBeatCard[], variant: "stack" | "grid" | "compact" = "stack"): string {
+  const visibleCards = cards.slice(0, variant === "compact" ? 2 : 3);
+  return `
+    <div class="card-list ${variant}">
+      ${visibleCards.map((card, index) => `
+        <article class="info-card" style="--delay:${(0.18 + index * 0.18).toFixed(2)}s">
+          <span class="card-icon">${renderPanelIcon(card.iconName)}</span>
+          <span class="card-kicker">${escapeHtml(card.tag)}</span>
+          <strong>${escapeHtml(card.headline)}</strong>
+          <em>${escapeHtml(card.supportText)}</em>
+        </article>
+      `).join("")}
+    </div>`;
+}
+
+function renderBrandMark(logoMarkup: string, projectName: string): string {
+  return `<div class="brand-row">${logoMarkup}<span>${projectName}</span></div>`;
+}
+
+function extractQuestion(scene: Scene): string | null {
+  const source = `${scene.title}. ${scene.narration}`;
+  const match = source.match(/([^.!?]{8,120}\?)/);
+  return match?.[1]?.replace(/\s+/g, " ").trim() ?? null;
+}
+
+function renderSceneHeadline(scene: Scene, template: SceneTemplate): string {
+  if (template === "question-hero") {
+    const question = extractQuestion(scene);
+    if (question) return question;
+  }
+  return scene.title;
+}
+
+function renderMediaTag(media: StockMediaAsset | null, mediaBaseUrl: string | undefined, sceneIndex: number): string {
+  const isVideo = media?.type === "video" && mediaBaseUrl;
+  let source = media ? media.renderUri ?? pathToFileURL(media.posterPath ?? media.localPath).href : "";
+  if (isVideo && media?.localPath) {
+    const relPath = path.relative(OUTPUT_DIR, media.localPath).split(path.sep).join("/");
+    source = `${mediaBaseUrl}/${relPath}`;
+  }
+
+  if (!media) {
+    return `
+      <div class="abstract-visual">
+        <span class="orbital o1"></span>
+        <span class="orbital o2"></span>
+        <span class="orbital o3"></span>
+        <span class="visual-glyph">${renderPanelIcon(sceneIndex % 3 === 0 ? "chart" : sceneIndex % 3 === 1 ? "icon" : "ui_card")}</span>
+      </div>`;
+  }
+
+  return isVideo
+    ? `<video class="media-visual" src="${source}" data-clip-offset="${(sceneIndex * 2.1).toFixed(2)}" data-clip-speed="0.62" muted playsinline preload="auto"></video>`
+    : `<img class="media-visual" src="${source}" alt="" />`;
+}
+
+function renderMediaFrame(mediaTag: string, label = ""): string {
+  return `
+    <section class="media-frame" aria-hidden="true">
+      ${label ? `<span class="media-label">${escapeHtml(label)}</span>` : ""}
+      ${mediaTag}
+    </section>`;
+}
+
+function renderMetricVisual(cards: RenderedBeatCard[]): string {
+  return `
+    <section class="metric-board" aria-hidden="true">
+      <div class="metric-main">
+        <span>${escapeHtml("Growth")}</span>
+        <strong>${escapeHtml("Measured growth")}</strong>
+      </div>
+      <div class="metric-chart">
+        <i style="--h:38%"></i>
+        <i style="--h:62%"></i>
+        <i style="--h:84%"></i>
+        <i style="--h:96%"></i>
+      </div>
+      <div class="metric-row">
+        <span>${renderPanelIcon("chart")}${escapeHtml("Audience growth")}</span>
+        <span>${renderPanelIcon("ui_card")}${escapeHtml("Conversion lift")}</span>
+      </div>
+    </section>`;
+}
+
+function renderReportVisual(cards: RenderedBeatCard[]): string {
+  const rows = cards.slice(0, 3);
+  const labels = ["Qualified traffic", "Campaign clarity", "Next action"];
+  return `
+    <section class="report-board" aria-hidden="true">
+      <div class="report-header">
+        <span></span><span></span><span></span>
+      </div>
+      <div class="report-score">
+        <strong>${escapeHtml("Performance")}</strong>
+        <em>${escapeHtml("Live metrics")}</em>
+      </div>
+      <div class="report-bars">
+        <i style="--w:72%"></i>
+        <i style="--w:88%"></i>
+        <i style="--w:58%"></i>
+      </div>
+      <div class="report-list">
+        ${rows.map((row, index) => `<span>${renderPanelIcon(row.iconName)}${escapeHtml(labels[index] ?? "Clear metric")}</span>`).join("")}
+      </div>
+    </section>`;
+}
+
+function renderIconShowcase(cards: RenderedBeatCard[]): string {
+  const fallbackCards: RenderedBeatCard[] = [
+    { iconType: "chart", iconName: "chart", tag: "Signal", headline: "Track the right signal", supportText: "See what is working.", usedCopy: false },
+    { iconType: "comment_bubble", iconName: "chat", tag: "Audience", headline: "Create better engagement", supportText: "Make the message clear.", usedCopy: false },
+    { iconType: "cta", iconName: "target", tag: "Action", headline: "Move people to act", supportText: "Give the next step.", usedCopy: false },
+    { iconType: "ui_card", iconName: "website", tag: "Content", headline: "Keep every idea focused", supportText: "Use one clear point.", usedCopy: false },
+    { iconType: "icon", iconName: "spark", tag: "Brand", headline: "Stay visually consistent", supportText: "Keep the system aligned.", usedCopy: false },
+    { iconType: "shape", iconName: "workflow", tag: "Flow", headline: "Build a better sequence", supportText: "Let each scene breathe.", usedCopy: false },
+  ];
+  const targetCount = cards.length >= 5 ? 6 : 3;
+  const visibleCards = [...cards, ...fallbackCards].slice(0, targetCount);
+  return `
+    <section class="icon-showcase-grid" aria-hidden="true">
+      ${visibleCards.map((card, index) => `
+        <article class="icon-showcase-tile" style="--delay:${(0.14 + index * 0.14).toFixed(2)}s">
+          <span>${renderPanelIcon(card.iconName)}</span>
+          <strong>${escapeHtml(card.headline)}</strong>
+          <em>${escapeHtml(card.supportText)}</em>
+        </article>
+      `).join("")}
+    </section>`;
+}
+
+function renderAgentWorkflowVisual(cards: RenderedBeatCard[]): string {
+  const visibleCards = cards.slice(0, 3);
+  return `
+    <section class="agent-visual" aria-hidden="true">
+      <div class="agent-path p1"></div>
+      <div class="agent-path p2"></div>
+      <div class="agent-path p3"></div>
+      ${visibleCards.map((card, index) => `
+        <article class="agent-task task-${index + 1}" style="--delay:${(0.18 + index * 0.2).toFixed(2)}s">
+          <span>${renderPanelIcon(card.iconName)}</span>
+          <strong>${escapeHtml(card.headline)}</strong>
+          <em>${escapeHtml(card.supportText)}</em>
+        </article>
+      `).join("")}
+    </section>`;
+}
+
+function renderTemplateBody(args: {
+  template: SceneTemplate;
+  title: string;
+  projectName: string;
+  logoMarkup: string;
+  mediaTag: string;
+  cards: RenderedBeatCard[];
+  websiteUrl?: string;
+  contactPhone?: string;
+  sceneIndex: number;
+  totalScenes: number;
+}): string {
+  const brand = renderBrandMark(args.logoMarkup, args.projectName);
+  const cardsStack = renderInfoCards(args.cards, args.template === "media-left" || args.template === "media-right" ? "compact" : "stack");
+  const progress = `<div class="scene-progress"><span>${String(args.sceneIndex + 1).padStart(2, "0")}</span><span class="bar"><span></span></span></div>`;
+  const contact = args.contactPhone || args.websiteUrl || "symaxx.com";
+
+  if (args.template === "question-hero") {
+    return `
+      <section class="stage hero-stage">
+        ${brand}
+        <div class="hero-copy">
+          <span class="eyebrow">Question</span>
+          <h1>${args.title}</h1>
+          <div class="hero-support">
+            ${args.cards.slice(0, 2).map((card, index) => `
+              <article style="--delay:${(0.35 + index * 0.22).toFixed(2)}s">
+                <span>${renderPanelIcon(card.iconName)}</span>
+                <strong>${escapeHtml(card.headline)}</strong>
+              </article>
+            `).join("")}
+          </div>
+        </div>
+        <div class="hero-visual" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </div>
+        ${progress}
+      </section>`;
+  }
+
+  if (args.template === "agent-workflow") {
+    return `
+      <section class="stage agent-workflow-stage">
+        <section class="copy-panel flush">
+          ${brand}
+          <h1>${args.title}</h1>
+          ${renderInfoCards(args.cards.slice(0, 1), "compact")}
+          ${progress}
+        </section>
+        ${renderAgentWorkflowVisual(args.cards)}
+      </section>`;
+  }
+
+  if (args.template === "media-left" || args.template === "media-right") {
+    const media = renderMediaFrame(args.mediaTag);
+    const copy = `
+      <section class="copy-panel">
+        ${brand}
+        <h1>${args.title}</h1>
+        ${cardsStack}
+        ${progress}
+      </section>`;
+    return `
+      <section class="stage split-stage">
+        ${args.template === "media-left" ? media : copy}
+        ${args.template === "media-left" ? copy : media}
+      </section>`;
+  }
+
+  if (args.template === "media-band") {
+    return `
+      <section class="stage media-band-stage">
+        ${brand}
+        <h1>${args.title}</h1>
+        <div class="media-band-layout">
+          ${renderMediaFrame(args.mediaTag)}
+          ${renderInfoCards(args.cards.slice(0, 2), "compact")}
+        </div>
+        ${progress}
+      </section>`;
+  }
+
+  if (args.template === "metrics") {
+    return `
+      <section class="stage two-column-stage">
+        <section class="copy-panel flush">
+          ${brand}
+          <h1>${args.title}</h1>
+          ${renderInfoCards(args.cards.slice(0, 2), "compact")}
+          ${progress}
+        </section>
+        ${renderMetricVisual(args.cards)}
+      </section>`;
+  }
+
+  if (args.template === "report") {
+    return `
+      <section class="stage two-column-stage">
+        ${renderReportVisual(args.cards)}
+        <section class="copy-panel flush">
+          ${brand}
+          <h1>${args.title}</h1>
+          ${renderInfoCards(args.cards.slice(0, 2), "compact")}
+          ${progress}
+        </section>
+      </section>`;
+  }
+
+  if (args.template === "process") {
+    return `
+      <section class="stage process-stage">
+        <section class="copy-panel flush">
+          ${brand}
+          <h1>${args.title}</h1>
+          ${progress}
+        </section>
+        <section class="process-rail" aria-hidden="true">
+          ${args.cards.slice(0, 3).map((card, index) => `
+            <article class="process-step" style="--delay:${(0.18 + index * 0.2).toFixed(2)}s">
+              <span>${String(index + 1).padStart(2, "0")}</span>
+              <strong>${escapeHtml(card.headline)}</strong>
+              <em>${escapeHtml(card.supportText)}</em>
+            </article>
+          `).join("")}
+        </section>
+      </section>`;
+  }
+
+  if (args.template === "process-media") {
+    return `
+      <section class="stage process-stage process-media-stage">
+        <section class="copy-panel flush">
+          ${brand}
+          <h1>${args.title}</h1>
+          <div class="inline-media-frame">
+            ${renderMediaFrame(args.mediaTag)}
+          </div>
+          ${progress}
+        </section>
+        <section class="process-rail" aria-hidden="true">
+          ${args.cards.slice(0, 3).map((card, index) => `
+            <article class="process-step" style="--delay:${(0.18 + index * 0.2).toFixed(2)}s">
+              <span>${String(index + 1).padStart(2, "0")}</span>
+              <strong>${escapeHtml(card.headline)}</strong>
+              <em>${escapeHtml(card.supportText)}</em>
+            </article>
+          `).join("")}
+        </section>
+      </section>`;
+  }
+
+  if (args.template === "comparison") {
+    const first = args.cards[0] ?? { headline: "Before", supportText: "Manual work", iconType: "shape", iconName: "workflow", tag: "", usedCopy: false };
+    const second = args.cards[1] ?? { headline: "After", supportText: "Clear growth", iconType: "chart", iconName: "chart", tag: "", usedCopy: false };
+    return `
+      <section class="stage comparison-stage">
+        ${brand}
+        <h1>${args.title}</h1>
+        <div class="comparison-grid" aria-hidden="true">
+          <article>
+            <span>Before</span>
+            <strong>${escapeHtml(first.headline)}</strong>
+            <em>${escapeHtml(first.supportText)}</em>
+          </article>
+          <b>${renderPanelIcon("target")}</b>
+          <article>
+            <span>After</span>
+            <strong>${escapeHtml(second.headline)}</strong>
+            <em>${escapeHtml(second.supportText)}</em>
+          </article>
+        </div>
+        ${progress}
+      </section>`;
+  }
+
+  if (args.template === "cta") {
+    return `
+      <section class="stage cta-stage">
+        ${brand}
+        <div class="cta-copy">
+          <span class="eyebrow">Next Step</span>
+          <h1>${args.title}</h1>
+          <strong>${escapeHtml(contact)}</strong>
+        </div>
+        ${progress}
+      </section>`;
+  }
+
+  if (args.template === "icon-showcase") {
+    return `
+      <section class="stage icon-showcase-stage">
+        ${brand}
+        <h1>${args.title}</h1>
+        ${renderIconShowcase(args.cards)}
+        ${progress}
+      </section>`;
+  }
+
+  return `
+    <section class="stage grid-stage">
+      ${brand}
+      <h1>${args.title}</h1>
+      ${renderInfoCards(args.cards, "grid")}
+      ${progress}
+    </section>`;
 }
 
 function generateBeatAwareSceneHTML(
@@ -1028,7 +1600,10 @@ function generateBeatAwareSceneHTML(
   brandPrimary?: string,
   brandSecondary?: string,
   projectName?: string,
-  mediaBaseUrl?: string
+  mediaBaseUrl?: string,
+  logoUrl?: string,
+  websiteUrl?: string,
+  contactPhone?: string
 ): { html: string; metadata: BeatRenderingSceneMetadata } {
   const dimensions = {
     "16:9": { width: 1920, height: 1080 },
@@ -1038,31 +1613,32 @@ function generateBeatAwareSceneHTML(
   const { width, height } = dimensions[format];
   const primary = brandPrimary || "#6366f1";
   const secondary = brandSecondary || "#f59e0b";
-  const title = escapeHtml(scene.title);
   const proj = escapeHtml(projectName || "VideoForge");
-
-  const isVideo = media?.type === "video" && mediaBaseUrl;
-  let source = media ? media.renderUri ?? pathToFileURL(media.posterPath ?? media.localPath).href : "";
-  if (isVideo && media && media.localPath) {
-    const relPath = path.relative(OUTPUT_DIR, media.localPath).split(path.sep).join("/");
-    source = `${mediaBaseUrl}/${relPath}`;
-  }
-
-  const mediaTag = media 
-    ? (isVideo 
-      ? `<video class="media-visual" src="${source}" autoplay loop muted playsinline></video>` 
-      : `<img class="media-visual" src="${source}" alt="" />`) 
-    : `<div class="media-visual bg-abstract"></div>`;
+  const resolvedLogoUrl = resolveRenderableAssetUrl(logoUrl);
+  const logoMarkup = resolvedLogoUrl
+    ? `<img class="scene-logo" src="${escapeHtml(resolvedLogoUrl)}" alt="" />`
+    : `<span class="brand-dot"></span>`;
+  const mediaTag = renderMediaTag(media, mediaBaseUrl, sceneIndex);
   const isPortrait = format === "9:16";
   const isSquare = format === "1:1";
-  const headlineSize = Math.round(isPortrait ? width * 0.08 : isSquare ? width * 0.06 : width * 0.036);
-  const small = Math.round(isPortrait ? width * 0.024 : isSquare ? width * 0.016 : width * 0.011);
+  const small = Math.round(isPortrait ? width * 0.024 : isSquare ? width * 0.016 : width * 0.0105);
   const pad = Math.round(width * (isPortrait ? 0.08 : 0.055));
-  const layoutMode = chooseBeatLayoutMode(beatPlan, sceneIndex);
-  const beatLayers = renderBeatLayers(beatPlan, sceneIndex, beatCopyPlan);
+  const template = chooseSceneTemplate(scene, sceneIndex, totalScenes, beatPlan, media);
+  const beatCards = buildBeatCards(beatPlan, sceneIndex, beatCopyPlan, scene.beatCardOffset ?? 0);
   const duration = Math.max(5, scene.durationSeconds || 6);
-  const imagePanelClass = layoutMode === "split-right-copy" ? "image-left" : "image-right";
-  const copyPanelClass = layoutMode === "split-right-copy" ? "copy-right" : "copy-left";
+  const displayTitle = escapeHtml(renderSceneHeadline(scene, template));
+  const bodyMarkup = renderTemplateBody({
+    template,
+    title: displayTitle,
+    projectName: proj,
+    logoMarkup,
+    mediaTag,
+    cards: beatCards.cards,
+    websiteUrl,
+    contactPhone,
+    sceneIndex,
+    totalScenes,
+  });
 
   const html = `<!DOCTYPE html>
 <html>
@@ -1071,83 +1647,135 @@ function generateBeatAwareSceneHTML(
   * { margin:0; padding:0; box-sizing:border-box; }
   :root { --primary:${primary}; --secondary:${secondary}; --duration:${duration}s; }
   html, body { width:${width}px; height:${height}px; overflow:hidden; background:#05070c; color:#fff; font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif; }
-  .scene { position:relative; width:100%; height:100%; overflow:hidden; isolation:isolate; background:linear-gradient(135deg,#05070c 0%,#111827 56%,#090b10 100%); }
-  .scene:before { content:""; position:absolute; inset:0; z-index:0; background:radial-gradient(circle at 12% 18%, ${primary}33 0, transparent 24%), radial-gradient(circle at 82% 76%, ${secondary}25 0, transparent 22%); }
-  .media-panel { position:absolute; z-index:1; top:${Math.round(height * 0.085)}px; bottom:${Math.round(height * 0.085)}px; width:${Math.round(width * 0.44)}px; border-radius:${Math.round(width * 0.018)}px; overflow:hidden; background:#111827; box-shadow:0 34px 110px rgba(0,0,0,.52); border:1px solid rgba(255,255,255,.1); }
-  .media-panel.image-right { right:${pad}px; }
-  .media-panel.image-left { left:${pad}px; }
-  .media-panel.card-focus { width:${Math.round(width * 0.38)}px; height:${Math.round(height * 0.56)}px; top:${Math.round(height * 0.18)}px; right:${pad}px; bottom:auto; }
-  .media-panel.full-soft { inset:0; width:100%; height:100%; border-radius:0; border:0; opacity:.3; filter:blur(1px); }
-  .media-visual { width:100%; height:100%; object-fit:cover; filter:saturate(.96) contrast(1.04) brightness(.78); transform:scale(1.03); animation:mediaShift 4.8s ease-in-out both; }
-  .bg-abstract { background:radial-gradient(circle at 18% 22%, ${primary}66 0, transparent 24%), radial-gradient(circle at 82% 28%, ${secondary}55 0, transparent 26%), linear-gradient(135deg,#020617 0%,#101827 52%,#040712 100%); }
-  .content { position:absolute; z-index:4; top:${Math.round(height * 0.095)}px; bottom:${Math.round(height * 0.095)}px; width:${Math.round(width * 0.42)}px; display:flex; flex-direction:column; justify-content:center; pointer-events:none; }
-  .content.copy-left { left:${pad}px; }
-  .content.copy-right { right:${pad}px; }
-  .layout-image-card-focus .content, .layout-clean-stat-card .content, .layout-comment-focus .content, .layout-cta-focus .content { left:${pad}px; width:${Math.round(width * 0.43)}px; }
-  .copy { animation:copyIn .58s ease both; }
-  h1 { font-size:${headlineSize}px; line-height:1.02; font-weight:950; text-wrap:balance; text-shadow:0 18px 58px rgba(0,0,0,.8); }
-  .beat-layer { position:absolute; inset:0; z-index:5; pointer-events:none; }
-  .beat-phase { position:absolute; inset:0; opacity:0; animation:beatPhase 2.35s ease both; animation-delay:var(--beat-delay); }
-  .beat-copy-block { position:absolute; left:${pad}px; bottom:${Math.round(height * 0.16)}px; width:${Math.round(width * 0.38)}px; padding:${Math.round(width * 0.018)}px; border-radius:${Math.round(width * 0.014)}px; background:rgba(5,7,12,.94); border:1px solid rgba(255,255,255,.14); box-shadow:0 24px 84px rgba(0,0,0,.48); }
-  .split-right-copy .beat-copy-block { left:auto; right:${pad}px; }
-  .beat-copy-block span { display:block; color:${secondary}; font-size:${small}px; font-weight:900; margin-bottom:${Math.round(height * 0.012)}px; }
-  .beat-copy-block strong { display:block; color:#fff; font-size:${Math.round(width * 0.024)}px; line-height:1.1; font-weight:950; }
-  .beat-support { position:absolute; right:${pad}px; top:${Math.round(height * 0.25)}px; width:${Math.round(width * 0.28)}px; padding:${Math.round(width * 0.018)}px; border-radius:${Math.round(width * 0.014)}px; background:#f8fafc; color:#0f172a; box-shadow:0 28px 88px rgba(0,0,0,.42); border:1px solid rgba(15,23,42,.08); }
-  .split-right-copy .beat-support { right:auto; left:${pad}px; }
-  .beat-support strong { display:block; font-size:${Math.round(width * 0.019)}px; line-height:1.12; font-weight:950; }
-  .beat-support span, .beat-support em { display:block; margin-top:${Math.round(height * 0.014)}px; color:#334155; font-size:${Math.round(width * 0.012)}px; line-height:1.3; font-style:normal; }
-  .stat-bars { display:flex; align-items:end; gap:${Math.round(width * 0.01)}px; height:${Math.round(height * 0.12)}px; margin-top:${Math.round(height * 0.025)}px; }
-  .stat-bars i { flex:1; border-radius:999px 999px 0 0; background:linear-gradient(180deg,${primary},${secondary}); animation:barPulse .9s ease-in-out infinite alternate; }
-  .stat-bars i:nth-child(1){height:45%}.stat-bars i:nth-child(2){height:72%;animation-delay:.1s}.stat-bars i:nth-child(3){height:96%;animation-delay:.2s}
-  .comment-support { border-radius:${Math.round(width * 0.026)}px; }
-  .comment-support span { width:${Math.round(width * 0.024)}px; height:${Math.round(width * 0.024)}px; border-radius:50%; background:linear-gradient(135deg,${primary},${secondary}); margin:0 0 ${Math.round(height * 0.018)}px 0; }
-  .cta-support { background:linear-gradient(135deg,${primary},${secondary}); color:#fff; }
-  .cta-support em { color:rgba(255,255,255,.84); }
-  .icon-support div { display:flex; gap:${Math.round(width * 0.01)}px; margin-bottom:${Math.round(height * 0.02)}px; }
-  .icon-support i { width:${Math.round(width * 0.025)}px; height:${Math.round(width * 0.025)}px; border-radius:50%; background:${primary}; box-shadow:0 0 28px ${primary}66; }
-  .shape-accent { position:absolute; right:${Math.round(width * 0.16)}px; top:${Math.round(height * 0.16)}px; width:${Math.round(width * 0.18)}px; height:${Math.round(width * 0.18)}px; opacity:.74; }
-  .shape-accent i { position:absolute; inset:0; border:3px solid ${secondary}; border-radius:${Math.round(width * 0.032)}px; transform:rotate(10deg); }
-  .shape-accent i + i { transform:translate(${Math.round(width * 0.05)}px,${Math.round(height * 0.04)}px) rotate(-12deg); border-color:${primary}; }
-  .layout-image-card-focus .media-panel { width:${Math.round(width * 0.34)}px; height:${Math.round(height * 0.48)}px; top:${Math.round(height * 0.16)}px; right:${pad}px; bottom:auto; }
-  .layout-clean-stat-card .media-panel, .layout-comment-focus .media-panel, .layout-cta-focus .media-panel { inset:0; width:100%; height:100%; border-radius:0; border:0; opacity:.24; filter:blur(1px); }
-  .layout-clean-stat-card .beat-support, .layout-comment-focus .beat-support, .layout-cta-focus .beat-support { right:${pad}px; top:${Math.round(height * 0.28)}px; width:${Math.round(width * 0.32)}px; }
-  .footer { position:absolute; z-index:7; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.035)}px; display:flex; justify-content:space-between; align-items:center; color:rgba(226,232,240,.78); font-size:${small}px; text-shadow:0 10px 28px rgba(0,0,0,.7); }
-  .bar { width:${Math.round(width * 0.22)}px; height:4px; background:rgba(255,255,255,.14); border-radius:99px; overflow:hidden; }
-  .bar span { display:block; height:100%; width:${((sceneIndex + 1) / totalScenes) * 100}%; background:linear-gradient(90deg,${primary},${secondary}); }
+  .scene { position:relative; width:100%; height:100%; overflow:hidden; isolation:isolate; background:#05070c; }
+  .scene:before { content:""; position:absolute; inset:0; z-index:0; background:linear-gradient(135deg,#05070c 0%,#111827 52%,#07090f 100%); }
+  .scene:after { content:""; position:absolute; inset:0; z-index:1; background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(0,0,0,.22)); pointer-events:none; }
+  .stage { position:relative; z-index:2; width:100%; height:100%; padding:${Math.round(height * 0.075)}px ${pad}px; }
+  .split-stage, .two-column-stage, .process-stage, .agent-workflow-stage { display:grid; grid-template-columns:minmax(0, .96fr) minmax(0, 1.04fr); gap:${Math.round(width * 0.035)}px; align-items:stretch; }
+  .template-media-left .split-stage { grid-template-columns:minmax(0, 1.04fr) minmax(0, .96fr); }
+  .copy-panel, .media-frame, .metric-board, .report-board, .process-rail { border-radius:${Math.round(width * 0.018)}px; border:1px solid rgba(255,255,255,.12); background:rgba(5,7,12,.88); box-shadow:0 30px 90px rgba(0,0,0,.38); overflow:hidden; }
+  .copy-panel { padding:${Math.round(width * 0.024)}px; display:flex; flex-direction:column; justify-content:center; gap:${Math.round(height * 0.026)}px; }
+  .copy-panel.flush { background:transparent; box-shadow:none; border-color:transparent; padding:${Math.round(width * 0.018)}px 0; }
+  .brand-row { display:flex; align-items:center; gap:${Math.round(width * 0.012)}px; color:rgba(226,232,240,.82); font-size:${small}px; font-weight:850; min-height:${Math.round(height * 0.046)}px; }
+  .scene-logo { max-width:${Math.round(width * 0.095)}px; max-height:${Math.round(height * 0.052)}px; object-fit:contain; display:block; }
+  .brand-dot { width:${Math.round(width * 0.017)}px; height:${Math.round(width * 0.017)}px; border-radius:50%; background:linear-gradient(135deg,${primary},${secondary}); box-shadow:0 0 30px ${primary}88; flex:0 0 auto; }
+  h1 { color:#fff; font-size:${Math.round(isPortrait ? width * 0.062 : isSquare ? width * 0.046 : width * 0.035)}px; line-height:1.04; font-weight:950; letter-spacing:0; text-wrap:balance; max-width:100%; }
+  .copy-panel h1 { font-size:${Math.round(isPortrait ? width * 0.054 : isSquare ? width * 0.04 : width * 0.029)}px; }
+  .eyebrow, .card-kicker, .media-label { color:${secondary}; font-size:${Math.round(small * 0.92)}px; line-height:1; font-weight:950; text-transform:uppercase; letter-spacing:0; }
+  .card-list { display:flex; flex-direction:column; gap:${Math.round(height * 0.018)}px; }
+  .card-list.grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:${Math.round(width * 0.018)}px; width:100%; }
+  .info-card { min-height:${Math.round(height * 0.132)}px; padding:${Math.round(width * 0.014)}px; border-radius:${Math.round(width * 0.011)}px; background:rgba(15,23,42,.94); border:1px solid rgba(255,255,255,.13); display:grid; grid-template-columns:${Math.round(width * 0.03)}px minmax(0,1fr); grid-template-rows:auto auto 1fr; column-gap:${Math.round(width * 0.012)}px; align-items:start; overflow:hidden; opacity:0; animation:cardIn .52s ease forwards; animation-delay:var(--delay); }
+  .card-list.compact .info-card { min-height:${Math.round(height * 0.118)}px; }
+  .card-icon { width:${Math.round(width * 0.03)}px; height:${Math.round(width * 0.03)}px; border-radius:${Math.round(width * 0.007)}px; display:grid; place-items:center; color:#08111f; background:linear-gradient(135deg,${primary},${secondary}); grid-row:1 / span 3; }
+  .card-icon svg, .visual-glyph svg, .metric-row svg, .report-list svg, .comparison-grid b svg, .hero-support svg, .agent-visual svg { width:62%; height:62%; fill:none; stroke:currentColor; stroke-width:2.4; stroke-linecap:round; stroke-linejoin:round; }
+  .card-kicker { grid-column:2; display:block; }
+  .info-card strong { grid-column:2; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; color:#fff; font-size:${Math.round(isPortrait ? width * 0.03 : isSquare ? width * 0.021 : width * 0.0132)}px; line-height:1.17; font-weight:900; margin-top:${Math.round(height * 0.008)}px; }
+  .info-card em { grid-column:2; display:-webkit-box; -webkit-line-clamp:1; -webkit-box-orient:vertical; overflow:hidden; color:rgba(226,232,240,.72); font-size:${Math.round(isPortrait ? width * 0.019 : isSquare ? width * 0.014 : width * 0.0085)}px; line-height:1.3; font-style:normal; margin-top:${Math.round(height * 0.01)}px; }
+  .media-frame { position:relative; background:#111827; }
+  .media-visual { width:100%; height:100%; object-fit:cover; filter:saturate(.96) contrast(1.04) brightness(.82); transform:scale(1.02); animation:mediaShift var(--duration) ease-in-out both; }
+  .media-label { position:absolute; z-index:3; top:${Math.round(height * 0.024)}px; left:${Math.round(width * 0.018)}px; padding:${Math.round(height * 0.009)}px ${Math.round(width * 0.01)}px; border-radius:999px; background:rgba(5,7,12,.7); }
+  .abstract-visual { position:relative; width:100%; height:100%; background:linear-gradient(135deg,#0b1220,#111827 50%,#080b11); overflow:hidden; }
+  .orbital { position:absolute; border:2px solid rgba(255,255,255,.16); border-radius:${Math.round(width * 0.035)}px; transform:rotate(8deg); }
+  .o1 { left:14%; top:14%; width:34%; height:28%; border-color:${primary}88; }
+  .o2 { right:12%; top:26%; width:36%; height:34%; border-color:${secondary}88; transform:rotate(-11deg); }
+  .o3 { left:28%; bottom:14%; width:44%; height:26%; border-color:rgba(255,255,255,.22); transform:rotate(2deg); }
+  .visual-glyph { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:${Math.round(width * 0.13)}px; height:${Math.round(width * 0.13)}px; border-radius:${Math.round(width * 0.026)}px; display:grid; place-items:center; color:#08111f; background:linear-gradient(135deg,${primary},${secondary}); box-shadow:0 30px 90px ${primary}44; }
+  .visual-glyph svg { width:44%; height:44%; }
+  .hero-stage, .grid-stage, .cta-stage, .comparison-stage, .icon-showcase-stage, .media-band-stage { display:flex; flex-direction:column; justify-content:center; gap:${Math.round(height * 0.04)}px; }
+  .hero-stage { align-items:flex-start; padding-right:${Math.round(width * 0.28)}px; }
+  .hero-copy { max-width:${Math.round(width * 0.58)}px; display:flex; flex-direction:column; gap:${Math.round(height * 0.026)}px; }
+  .hero-copy h1 { font-size:${Math.round(isPortrait ? width * 0.076 : isSquare ? width * 0.062 : width * 0.052)}px; }
+  .hero-support { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:${Math.round(width * 0.016)}px; width:${Math.round(width * 0.44)}px; max-width:100%; }
+  .hero-support article { min-height:${Math.round(height * 0.11)}px; padding:${Math.round(width * 0.014)}px; border-radius:${Math.round(width * 0.012)}px; background:rgba(15,23,42,.88); border:1px solid rgba(255,255,255,.12); display:grid; grid-template-columns:${Math.round(width * 0.036)}px 1fr; gap:${Math.round(width * 0.012)}px; align-items:center; opacity:0; animation:cardIn .52s ease forwards; animation-delay:var(--delay); }
+  .hero-support span { width:${Math.round(width * 0.036)}px; height:${Math.round(width * 0.036)}px; border-radius:${Math.round(width * 0.009)}px; display:grid; place-items:center; color:#08111f; background:linear-gradient(135deg,${primary},${secondary}); }
+  .hero-support strong { color:#fff; font-size:${Math.round(width * 0.012)}px; line-height:1.18; font-weight:900; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .hero-visual { position:absolute; right:${pad}px; top:${Math.round(height * 0.2)}px; width:${Math.round(width * 0.24)}px; height:${Math.round(width * 0.24)}px; }
+  .hero-visual span { position:absolute; inset:0; border-radius:50%; border:2px solid ${primary}77; animation:ringIn 2.8s ease-in-out infinite alternate; }
+  .hero-visual span:nth-child(2) { inset:16%; border-color:${secondary}77; animation-delay:-.8s; }
+  .hero-visual span:nth-child(3) { inset:32%; border-color:rgba(255,255,255,.28); animation-delay:-1.6s; }
+  .grid-stage .brand-row, .comparison-stage .brand-row, .cta-stage .brand-row, .icon-showcase-stage .brand-row, .media-band-stage .brand-row { position:absolute; left:${pad}px; top:${Math.round(height * 0.075)}px; }
+  .grid-stage h1, .comparison-stage h1, .icon-showcase-stage h1, .media-band-stage h1 { max-width:${Math.round(width * 0.72)}px; }
+  .grid-stage .card-list { margin-top:${Math.round(height * 0.015)}px; }
+  .icon-showcase-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:${Math.round(width * 0.018)}px; margin-top:${Math.round(height * 0.012)}px; }
+  .icon-showcase-tile { min-height:${Math.round(height * 0.25)}px; padding:${Math.round(width * 0.02)}px; border-radius:${Math.round(width * 0.014)}px; background:rgba(15,23,42,.94); border:1px solid rgba(255,255,255,.12); display:flex; flex-direction:column; justify-content:center; gap:${Math.round(height * 0.014)}px; opacity:0; animation:cardIn .52s ease forwards; animation-delay:var(--delay); }
+  .icon-showcase-tile span { width:${Math.round(width * 0.062)}px; height:${Math.round(width * 0.062)}px; border-radius:${Math.round(width * 0.014)}px; display:grid; place-items:center; color:#08111f; background:linear-gradient(135deg,${primary},${secondary}); box-shadow:0 18px 58px ${primary}33; }
+  .icon-showcase-tile svg { width:52%; height:52%; fill:none; stroke:currentColor; stroke-width:2.4; stroke-linecap:round; stroke-linejoin:round; }
+  .icon-showcase-tile strong { color:#fff; font-size:${Math.round(isPortrait ? width * 0.034 : isSquare ? width * 0.024 : width * 0.017)}px; line-height:1.14; font-weight:950; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .icon-showcase-tile em { color:rgba(226,232,240,.72); font-size:${Math.round(isPortrait ? width * 0.021 : isSquare ? width * 0.015 : width * 0.01)}px; line-height:1.32; font-style:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .media-band-layout { display:grid; grid-template-columns:minmax(0,1.38fr) minmax(${Math.round(width * 0.28)}px,.62fr); gap:${Math.round(width * 0.026)}px; align-items:stretch; height:${Math.round(height * 0.47)}px; margin-top:${Math.round(height * 0.01)}px; }
+  .media-band-layout .card-list { justify-content:center; }
+  .media-band-layout .media-frame { height:100%; }
+  .inline-media-frame { height:${Math.round(height * 0.26)}px; min-height:${Math.round(height * 0.22)}px; }
+  .inline-media-frame .media-frame { height:100%; }
+  .agent-workflow-stage { align-items:center; }
+  .agent-visual { position:relative; min-height:${Math.round(height * 0.66)}px; border-radius:${Math.round(width * 0.018)}px; border:1px solid rgba(255,255,255,.12); background:radial-gradient(circle at 50% 50%, ${primary}22 0, transparent 30%), rgba(5,7,12,.68); overflow:hidden; box-shadow:0 30px 90px rgba(0,0,0,.32); }
+  .agent-path { position:absolute; left:50%; top:50%; height:2px; width:${Math.round(width * 0.28)}px; background:linear-gradient(90deg,${secondary},transparent); transform-origin:left center; opacity:.52; }
+  .agent-path.p1 { transform:rotate(-28deg); }
+  .agent-path.p2 { transform:rotate(0deg); }
+  .agent-path.p3 { transform:rotate(28deg); }
+  .agent-task { position:absolute; width:${Math.round(width * 0.22)}px; min-height:${Math.round(height * 0.16)}px; padding:${Math.round(width * 0.014)}px; border-radius:${Math.round(width * 0.014)}px; background:rgba(15,23,42,.94); border:1px solid rgba(255,255,255,.12); display:grid; grid-template-columns:${Math.round(width * 0.04)}px 1fr; grid-template-rows:auto auto; column-gap:${Math.round(width * 0.012)}px; align-items:center; opacity:0; animation:cardIn .52s ease forwards; animation-delay:var(--delay); }
+  .agent-task span { grid-row:1 / span 2; width:${Math.round(width * 0.04)}px; height:${Math.round(width * 0.04)}px; border-radius:${Math.round(width * 0.009)}px; display:grid; place-items:center; color:#08111f; background:linear-gradient(135deg,${primary},${secondary}); }
+  .agent-task strong { color:#fff; font-size:${Math.round(width * 0.014)}px; line-height:1.15; font-weight:950; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .agent-task em { color:rgba(226,232,240,.7); font-size:${Math.round(width * 0.0088)}px; line-height:1.25; font-style:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; margin-top:${Math.round(height * 0.006)}px; }
+  .agent-task.task-1 { left:${Math.round(width * 0.035)}px; top:${Math.round(height * 0.09)}px; }
+  .agent-task.task-2 { right:${Math.round(width * 0.035)}px; top:${Math.round(height * 0.25)}px; }
+  .agent-task.task-3 { left:${Math.round(width * 0.08)}px; bottom:${Math.round(height * 0.09)}px; }
+  .metric-board, .report-board { padding:${Math.round(width * 0.026)}px; background:rgba(248,250,252,.96); color:#0f172a; display:flex; flex-direction:column; justify-content:space-between; }
+  .metric-main span, .report-score em, .comparison-grid span { display:block; color:#64748b; font-size:${small}px; font-weight:900; text-transform:uppercase; letter-spacing:0; }
+  .metric-main strong { display:block; color:#0f172a; font-size:${Math.round(width * 0.046)}px; line-height:1; font-weight:950; margin-top:${Math.round(height * 0.014)}px; }
+  .metric-chart { display:flex; align-items:end; gap:${Math.round(width * 0.018)}px; height:${Math.round(height * 0.42)}px; }
+  .metric-chart i { flex:1; height:var(--h); border-radius:${Math.round(width * 0.012)}px ${Math.round(width * 0.012)}px 0 0; background:linear-gradient(180deg,${primary},${secondary}); animation:barRise .8s ease both; }
+  .metric-row, .report-list { display:grid; grid-template-columns:1fr 1fr; gap:${Math.round(width * 0.014)}px; }
+  .metric-row span, .report-list span { min-height:${Math.round(height * 0.07)}px; display:flex; align-items:center; gap:${Math.round(width * 0.01)}px; padding:${Math.round(width * 0.012)}px; border-radius:${Math.round(width * 0.01)}px; background:#e2e8f0; color:#0f172a; font-size:${Math.round(width * 0.011)}px; font-weight:850; overflow:hidden; }
+  .metric-row svg, .report-list svg { width:${Math.round(width * 0.021)}px; height:${Math.round(width * 0.021)}px; color:${primary}; flex:0 0 auto; }
+  .report-header { display:flex; gap:${Math.round(width * 0.008)}px; }
+  .report-header span { width:${Math.round(width * 0.012)}px; height:${Math.round(width * 0.012)}px; border-radius:50%; background:#cbd5e1; }
+  .report-score strong { display:block; color:#0f172a; font-size:${Math.round(width * 0.035)}px; line-height:1.05; font-weight:950; margin-bottom:${Math.round(height * 0.012)}px; }
+  .report-bars { display:flex; flex-direction:column; gap:${Math.round(height * 0.018)}px; }
+  .report-bars i { width:var(--w); height:${Math.round(height * 0.028)}px; border-radius:999px; background:linear-gradient(90deg,${primary},${secondary}); animation:barWidth .9s ease both; }
+  .process-rail { background:transparent; border-color:transparent; box-shadow:none; display:grid; grid-template-rows:repeat(3,1fr); gap:${Math.round(height * 0.025)}px; }
+  .process-step { padding:${Math.round(width * 0.02)}px; border-radius:${Math.round(width * 0.014)}px; background:rgba(15,23,42,.94); border:1px solid rgba(255,255,255,.12); display:grid; grid-template-columns:${Math.round(width * 0.055)}px 1fr; column-gap:${Math.round(width * 0.018)}px; align-items:center; opacity:0; animation:cardIn .52s ease forwards; animation-delay:var(--delay); }
+  .process-step span { grid-row:1 / span 2; color:${secondary}; font-size:${Math.round(width * 0.025)}px; font-weight:950; }
+  .process-step strong { color:#fff; font-size:${Math.round(width * 0.017)}px; line-height:1.15; font-weight:900; }
+  .process-step em { color:rgba(226,232,240,.72); font-size:${Math.round(width * 0.0105)}px; line-height:1.3; font-style:normal; margin-top:${Math.round(height * 0.008)}px; }
+  .comparison-grid { display:grid; grid-template-columns:minmax(0,1fr) ${Math.round(width * 0.08)}px minmax(0,1fr); gap:${Math.round(width * 0.026)}px; align-items:center; }
+  .comparison-grid article { min-height:${Math.round(height * 0.34)}px; padding:${Math.round(width * 0.024)}px; border-radius:${Math.round(width * 0.018)}px; background:rgba(15,23,42,.94); border:1px solid rgba(255,255,255,.12); display:flex; flex-direction:column; justify-content:center; }
+  .comparison-grid article:last-child { background:rgba(248,250,252,.96); color:#0f172a; }
+  .comparison-grid strong { display:block; font-size:${Math.round(width * 0.026)}px; line-height:1.1; font-weight:950; margin:${Math.round(height * 0.018)}px 0; }
+  .comparison-grid em { color:rgba(226,232,240,.72); font-size:${Math.round(width * 0.012)}px; line-height:1.35; font-style:normal; }
+  .comparison-grid article:last-child em { color:#475569; }
+  .comparison-grid b { width:${Math.round(width * 0.056)}px; height:${Math.round(width * 0.056)}px; border-radius:50%; display:grid; place-items:center; color:#08111f; background:linear-gradient(135deg,${primary},${secondary}); }
+  .cta-stage { align-items:center; text-align:center; }
+  .cta-copy { display:flex; flex-direction:column; align-items:center; gap:${Math.round(height * 0.024)}px; max-width:${Math.round(width * 0.66)}px; }
+  .cta-copy h1 { font-size:${Math.round(isPortrait ? width * 0.07 : isSquare ? width * 0.055 : width * 0.044)}px; }
+  .cta-copy strong { display:inline-flex; align-items:center; justify-content:center; min-height:${Math.round(height * 0.075)}px; padding:0 ${Math.round(width * 0.026)}px; border-radius:999px; background:linear-gradient(135deg,${primary},${secondary}); color:#08111f; font-size:${Math.round(isPortrait ? width * 0.034 : width * 0.018)}px; font-weight:950; }
+  .cta-stage .card-list { width:${Math.round(width * 0.48)}px; }
+  .scene-progress { display:flex; align-items:center; gap:${Math.round(width * 0.012)}px; color:rgba(226,232,240,.7); font-size:${small}px; font-weight:800; margin-top:auto; }
+  .scene-progress .bar { flex:1; width:auto; height:4px; background:rgba(255,255,255,.14); border-radius:99px; overflow:hidden; }
+  .scene-progress .bar span { display:block; height:100%; width:${((sceneIndex + 1) / totalScenes) * 100}%; background:linear-gradient(90deg,${primary},${secondary}); }
+  .grid-stage .scene-progress, .comparison-stage .scene-progress, .cta-stage .scene-progress, .hero-stage .scene-progress, .icon-showcase-stage .scene-progress, .media-band-stage .scene-progress { position:absolute; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.04)}px; }
+  @keyframes mediaShift { from { transform:scale(1.02) translate3d(0,0,0); } to { transform:scale(1.08) translate3d(-1%,.6%,0); } }
+  @keyframes cardIn { from { opacity:0; transform:translateY(18px); } to { opacity:1; transform:translateY(0); } }
+  @keyframes ringIn { from { transform:scale(.96); opacity:.48; } to { transform:scale(1.04); opacity:1; } }
+  @keyframes barRise { from { height:7%; } to { height:var(--h); } }
+  @keyframes barWidth { from { width:10%; } to { width:var(--w); } }
 
-  /* Format Overrides for Portrait (9:16) */
-  .format-9-16 .media-panel:not(.full-soft) { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.12)}px; height:${Math.round(height * 0.42)}px; bottom:auto; border-radius:${Math.round(width * 0.04)}px; }
-  .format-9-16 .media-panel.card-focus { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.12)}px; height:${Math.round(height * 0.42)}px; }
-  .format-9-16 .content, .format-9-16.layout-image-card-focus .content, .format-9-16.layout-clean-stat-card .content, .format-9-16.layout-comment-focus .content, .format-9-16.layout-cta-focus .content { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.56)}px; bottom:${Math.round(height * 0.12)}px; align-items:center; text-align:center; }
-  .format-9-16 .beat-copy-block { width:auto; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.18)}px; text-align:center; border-radius:${Math.round(width * 0.03)}px; padding:${Math.round(width * 0.05)}px; background:rgba(5,7,12,.99); border:2px solid rgba(255,255,255,.18); }
-  .format-9-16 .beat-copy-block strong { font-size:${Math.round(width * 0.058)}px; line-height:1.05; }
-  .format-9-16 .beat-support, .format-9-16.layout-clean-stat-card .beat-support, .format-9-16.layout-comment-focus .beat-support, .format-9-16.layout-cta-focus .beat-support { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.6)}px; text-align:center; border-radius:${Math.round(width * 0.03)}px; padding:${Math.round(width * 0.05)}px; }
-  .format-9-16 .beat-support strong { font-size:${Math.round(width * 0.048)}px; }
-  .format-9-16 .beat-support span, .format-9-16 .beat-support em { font-size:${Math.round(width * 0.028)}px; }
-  .format-9-16 .footer { left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.04)}px; font-size:${Math.round(small * 1.2)}px; }
-
-  /* Format Overrides for Square (1:1) */
-  .format-1-1 .media-panel:not(.full-soft) { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.1)}px; height:${Math.round(height * 0.42)}px; bottom:auto; border-radius:${Math.round(width * 0.025)}px; }
-  .format-1-1 .media-panel.card-focus { width:auto; left:${pad * 2}px; right:${pad * 2}px; top:${Math.round(height * 0.1)}px; height:${Math.round(height * 0.42)}px; }
-  .format-1-1 .content, .format-1-1.layout-image-card-focus .content, .format-1-1.layout-clean-stat-card .content, .format-1-1.layout-comment-focus .content, .format-1-1.layout-cta-focus .content { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.54)}px; bottom:${Math.round(height * 0.1)}px; align-items:center; text-align:center; }
-  .format-1-1 .beat-copy-block { width:auto; left:${pad}px; right:${pad}px; bottom:${Math.round(height * 0.14)}px; text-align:center; }
-  .format-1-1 .beat-support, .format-1-1.layout-clean-stat-card .beat-support, .format-1-1.layout-comment-focus .beat-support, .format-1-1.layout-cta-focus .beat-support { width:auto; left:${pad}px; right:${pad}px; top:${Math.round(height * 0.55)}px; text-align:center; }
-
-  @keyframes mediaShift { 0% { transform:scale(1.03) translate3d(0,0,0); } 100% { transform:scale(1.08) translate3d(-1%,.6%,0); } }
-  @keyframes copyIn { from { opacity:0; transform:translateY(24px); } to { opacity:1; transform:translateY(0); } }
-  @keyframes beatPhase { 0% { opacity:0; transform:translateY(16px) scale(.98); } 10% { opacity:1; transform:translateY(0) scale(1); } 60% { opacity:1; transform:translateY(0) scale(1); } 70% { opacity:0; transform:translateY(-14px) scale(.98); pointer-events:none; } 100% { opacity:0; transform:translateY(-14px) scale(.98); pointer-events:none; } }
-  @keyframes barPulse { from { transform:scaleY(.72); opacity:.75; } to { transform:scaleY(1); opacity:1; } }
+  .format-9-16 .split-stage, .format-9-16 .two-column-stage, .format-9-16 .process-stage, .format-9-16 .agent-workflow-stage, .format-1-1 .split-stage, .format-1-1 .two-column-stage, .format-1-1 .process-stage, .format-1-1 .agent-workflow-stage { grid-template-columns:1fr; grid-template-rows:minmax(0,.9fr) minmax(0,1.1fr); gap:${Math.round(height * 0.026)}px; }
+  .format-9-16 .hero-stage, .format-1-1 .hero-stage { padding-right:${pad}px; align-items:center; text-align:center; }
+  .format-9-16 .hero-copy, .format-1-1 .hero-copy { max-width:100%; }
+  .format-9-16 .hero-support, .format-1-1 .hero-support { width:100%; grid-template-columns:1fr; }
+  .format-9-16 .hero-visual, .format-1-1 .hero-visual { opacity:.35; right:50%; transform:translateX(50%); }
+  .format-9-16 .card-list.grid, .format-1-1 .card-list.grid { grid-template-columns:1fr; }
+  .format-9-16 .icon-showcase-grid, .format-1-1 .icon-showcase-grid { grid-template-columns:1fr; }
+  .format-9-16 .media-band-layout, .format-1-1 .media-band-layout { grid-template-columns:1fr; height:auto; }
+  .format-9-16 .media-band-layout .media-frame, .format-1-1 .media-band-layout .media-frame { height:${Math.round(height * 0.28)}px; }
+  .format-9-16 .cta-stage .card-list, .format-1-1 .cta-stage .card-list { width:100%; }
+  .format-9-16 .comparison-grid, .format-1-1 .comparison-grid { grid-template-columns:1fr; }
+  .format-9-16 .comparison-grid b, .format-1-1 .comparison-grid b { justify-self:center; transform:rotate(90deg); }
 </style></head>
 <body>
-  <main class="scene layout-${layoutMode} ${layoutMode} format-${format.replace(':', '-')}">
-    <div class="media-panel ${imagePanelClass} ${layoutMode === "image-card-focus" ? "card-focus" : ""}">${mediaTag}</div>
-    <div class="beat-layer" aria-hidden="true">${beatLayers.html}</div>
-    <section class="content ${copyPanelClass}">
-      <div class="copy">
-        <h1>${title}</h1>
-      </div>
-    </section>
-    <div class="footer"><span>${proj}</span><span class="bar"><span></span></span></div>
+  <main class="scene template-${template} format-${format.replace(':', '-')}">
+    ${bodyMarkup}
   </main>
 </body></html>`;
 
@@ -1157,17 +1785,135 @@ function generateBeatAwareSceneHTML(
       sceneId: scene.id,
       usedBeatRendering: true,
       beatCount: beatPlan.beats.length,
-      overlaysGenerated: beatLayers.overlaysGenerated,
-      overlayTypes: beatLayers.overlayTypes,
-      layoutMode,
-      overlaysKept: beatLayers.overlaysKept,
-      overlaysRemoved: beatLayers.overlaysRemoved,
-      copySimplified: beatLayers.copySimplified,
-      beatCopyUsed: beatLayers.beatCopyUsed,
-      maxSimultaneousVisibleOverlays: 1,
+      overlaysGenerated: beatCards.overlaysGenerated,
+      overlayTypes: beatCards.overlayTypes,
+      layoutMode: template,
+      overlaysKept: beatCards.overlaysKept,
+      overlaysRemoved: beatCards.overlaysRemoved,
+      copySimplified: beatCards.copySimplified,
+      beatCopyUsed: beatCards.beatCopyUsed,
+      maxSimultaneousVisibleOverlays: Math.min(3, beatCards.cards.length),
       fallbackReason: null,
     },
   };
+}
+
+type VisualSceneSegment = {
+  sourceScene: Scene;
+  scene: Scene;
+  sourceSceneIndex: number;
+  visualIndex: number;
+  visualCount: number;
+  audioPath: string;
+  duration: number;
+  media: StockMediaAsset | null;
+  beatPlan: BeatPlan | null;
+  beatCopyPlan: BeatCopyPlan | null;
+};
+
+function splitNarrationSentences(text: string): string[] {
+  const sentences = text
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(/(?<=[.!?])\s+/)
+    .map(sentence => sentence.trim())
+    .filter(Boolean);
+  return sentences.length ? sentences : [text.replace(/\s+/g, " ").trim()].filter(Boolean);
+}
+
+function pickVisualSegmentLayouts(scene: Scene, sceneIndex: number, totalScenes: number, count: number): SceneTemplate[] {
+  const text = `${scene.title} ${scene.narration} ${scene.visualNotes ?? ""}`.toLowerCase();
+  const isFirst = sceneIndex === 0;
+  const isLast = sceneIndex === totalScenes - 1;
+  const take = (layouts: SceneTemplate[]) => layouts.slice(0, count);
+
+  if (isLast) {
+    const lastLayouts: SceneTemplate[] = ["media-band", "icon-showcase", "cta"];
+    return lastLayouts.slice(Math.max(0, lastLayouts.length - count));
+  }
+
+  if (/\b(report|dashboard|performance|metric|analytics|results|roi|response times|satisfaction)\b/.test(text)) {
+    return take(["report", "metrics", "comparison", "media-band"]);
+  }
+
+  if (/\b(integration|support|collaborat|team|hands-on|test|daily operations)\b/.test(text)) {
+    return take(["process-media", "icon-showcase", "media-band", "process"]);
+  }
+
+  if (hasExplicitAiAgentIntent(text)) {
+    return take(["agent-workflow", "icon-showcase", "process-media", "media-band"]);
+  }
+
+  if (/\b(automation|workflow|customer inquiries|appointment|bookings|data)\b/.test(text)) {
+    return take(["process-media", "icon-showcase", "media-band", "process"]);
+  }
+
+  if (/\b(problem|challenge|struggle|juggling|repetitive|overwhelm|focus)\b/.test(text) || isFirst) {
+    return take(["question-hero", "comparison", "icon-showcase", "media-band"]);
+  }
+
+  return take(["media-band", "icon-showcase", "report", "process-media"]);
+}
+
+function createVisualSubScenes(
+  scene: Scene,
+  sceneIndex: number,
+  totalScenes: number,
+  duration: number,
+  beatCopyPlan: BeatCopyPlan | null
+): Scene[] {
+  const count = Math.max(1, Math.ceil(duration / MAX_VISUAL_SEGMENT_SECONDS));
+  const segmentDuration = duration / count;
+  const sentences = splitNarrationSentences(scene.narration);
+  const layouts = pickVisualSegmentLayouts(scene, sceneIndex, totalScenes, count);
+  const copies = beatCopyPlan?.beatCopies ?? [];
+
+  return Array.from({ length: count }, (_, index): Scene => {
+    const copy = copies[index % Math.max(1, copies.length)];
+    const sentence = sentences[index % Math.max(1, sentences.length)] ?? scene.narration;
+    const title = index === 0
+      ? scene.title
+      : copy?.headline || firstWords(sentence, scene.title, 6);
+    const support = copy?.supportText || copy?.uiLabel || copy?.statLabel || copy?.commentBubble || sentence;
+    return {
+      ...scene,
+      title,
+      narration: sentence,
+      visualNotes: [scene.visualNotes, support].filter(Boolean).join(" "),
+      durationSeconds: segmentDuration,
+      layoutHint: layouts[index] ?? layouts[layouts.length - 1] ?? "icon-showcase",
+      visualSegmentIndex: index,
+      visualSegmentCount: count,
+      beatCardOffset: index,
+      originalSceneId: scene.id,
+    };
+  });
+}
+
+async function splitAudioForVisualSegments(
+  audioPath: string,
+  outputDir: string,
+  sceneIndex: number,
+  durations: number[]
+): Promise<Array<{ path: string; duration: number }>> {
+  if (durations.length <= 1) {
+    return [{ path: audioPath, duration: durations[0] ?? await getAudioDuration(audioPath) }];
+  }
+
+  const chunks: Array<{ path: string; duration: number }> = [];
+  let start = 0;
+  for (let i = 0; i < durations.length; i++) {
+    const requestedDuration = durations[i];
+    const chunkPath = path.join(outputDir, `scene_${sceneIndex}_visual_${i}.mp3`);
+    await execAsync(
+      `ffmpeg -y -ss ${start.toFixed(3)} -t ${requestedDuration.toFixed(3)} -i "${audioPath}" ` +
+      `-ac 1 -ar 24000 -codec:a libmp3lame -q:a 4 "${chunkPath}"`
+    );
+    const actualDuration = await getAudioDuration(chunkPath);
+    chunks.push({ path: chunkPath, duration: actualDuration || requestedDuration });
+    start += requestedDuration;
+  }
+  return chunks;
 }
 
 function generateFallbackSceneHTML(
@@ -1451,6 +2197,197 @@ export async function renderScenePreviewFrames(options: ScenePreviewOptions): Pr
   return results;
 }
 
+function firstWords(value: string | null | undefined, fallback: string, limit = 6): string {
+  const text = (value || fallback).replace(/\s+/g, " ").trim();
+  const words = text.split(" ").filter(Boolean).slice(0, limit);
+  return words.join(" ") || fallback;
+}
+
+function previewTagForScene(scene: Scene, index: number): string {
+  const text = `${scene.title} ${scene.narration} ${scene.visualNotes ?? ""}`.toLowerCase();
+  if (/\b(problem|challenge|struggle|stuck|miss|blend|waste)\b/.test(text)) return "Challenge";
+  if (/\b(result|growth|metric|lead|conversion|performance|roi|report|data)\b/.test(text)) return "Result";
+  if (/\b(next|visit|contact|ready|start|book)\b/.test(text)) return "Action";
+  return index === 0 ? "Hook" : "Point";
+}
+
+function createPreviewBeatPlan(scene: Scene, sceneIndex: number, totalScenes: number): BeatPlan {
+  const isLast = sceneIndex === totalScenes - 1;
+  const overlayType: VisualBeat["overlayIdeas"][number]["type"] = isLast
+    ? "cta"
+    : /\b(result|growth|metric|lead|conversion|performance|roi|report|data)\b/i.test(`${scene.title} ${scene.narration} ${scene.visualNotes ?? ""}`)
+      ? "chart"
+      : "ui_card";
+
+  return {
+    sceneId: scene.id,
+    scenePosition: scene.position,
+    scenePurpose: scene.title,
+    totalBeats: 2,
+    beats: [
+      {
+        beatId: `${scene.id}-preview-1`,
+        sceneId: scene.id,
+        position: 0,
+        startPercent: 0,
+        endPercent: 50,
+        intent: "Introduce the main point in a fixed, aligned side panel.",
+        visualAction: "Keep media clean while a single aligned card enters the side panel.",
+        composition: "Fixed editorial side panel with separate media area.",
+        motion: "Card slides upward softly and holds long enough to read.",
+        overlayIdeas: [{ type: "ui_card", description: "Aligned primary point card." }],
+      },
+      {
+        beatId: `${scene.id}-preview-2`,
+        sceneId: scene.id,
+        position: 1,
+        startPercent: 50,
+        endPercent: 100,
+        intent: "Add one supporting point below the main text.",
+        visualAction: "Stack one support card below the first card without covering media.",
+        composition: "Vertical card stack inside the same side panel.",
+        motion: "Second card enters in sequence and holds.",
+        overlayIdeas: [{ type: overlayType, description: "Aligned support point with icon." }],
+      },
+    ],
+  };
+}
+
+function createPreviewBeatCopyPlan(scene: Scene): BeatCopyPlan {
+  const tag = previewTagForScene(scene, scene.position);
+  const primaryLine = tag === "Result"
+    ? "Track the right signals"
+    : tag === "Challenge"
+      ? "Make the problem clear"
+      : tag === "Action"
+        ? "Guide the next step"
+        : copyText(firstWords(scene.title, "Focused message", 5), "Focused message", false, 5);
+  const secondaryLine = tag === "Result"
+    ? "Turn insight into action"
+    : tag === "Challenge"
+      ? "Show the better path"
+      : tag === "Action"
+        ? "Visit the website"
+        : "Keep attention moving";
+  const supportLine = tag === "Result"
+    ? "Track what is working."
+    : tag === "Challenge"
+      ? "Make the problem visible."
+      : tag === "Action"
+        ? "Make the next step clear."
+        : "Keep the message focused.";
+  return {
+    sceneId: scene.id,
+    beatCopies: [
+      {
+        beatId: `${scene.id}-preview-1`,
+        headline: primaryLine,
+        supportText: supportLine,
+        uiLabel: `${tag} one`,
+        tagText: tag,
+      },
+      {
+        beatId: `${scene.id}-preview-2`,
+        headline: secondaryLine,
+        supportText: supportLine,
+        statLabel: /\b(result|growth|metric|lead|conversion|performance|roi|report|data)\b/i.test(`${scene.title} ${scene.narration} ${scene.visualNotes ?? ""}`)
+          ? "Track what converts"
+          : "Aligned support",
+        ctaText: "Visit Website",
+        uiLabel: `${tag} two`,
+        tagText: "Detail",
+      },
+    ],
+  };
+}
+
+export async function renderSceneMotionPreviews(options: SceneMotionPreviewOptions): Promise<{
+  clips: SceneMotionPreviewResult[];
+  combinedPath: string | null;
+}> {
+  await ensureDirs();
+  await fs.mkdir(options.outputDir, { recursive: true });
+
+  const dimensions = {
+    "16:9": { width: 1920, height: 1080 },
+    "9:16": { width: 1080, height: 1920 },
+    "1:1": { width: 1080, height: 1080 },
+  };
+  const { width, height } = dimensions[options.format];
+  const seconds = Math.max(3, Math.min(10, options.secondsPerScene ?? 5));
+  const previewScenes = options.scenes
+    .slice(0, Math.max(1, Math.min(options.maxScenes ?? 5, options.scenes.length)))
+    .map(scene => ({ ...scene, durationSeconds: seconds }));
+
+  const mediaAssets: Array<StockMediaAsset | null> = [];
+  if (options.useStockMedia && (ENV.pexelsApiKey || ENV.unsplashAccessKey)) {
+    for (let i = 0; i < previewScenes.length; i++) {
+      const scene = previewScenes[i];
+      options.onProgress?.(`Finding preview media ${i + 1}/${previewScenes.length}: ${scene.title}`);
+      const media = await resolveSceneStockMedia({
+        title: scene.title,
+        narration: scene.narration,
+        visualNotes: scene.visualNotes,
+        sceneIndex: i,
+        format: options.format,
+      }).catch(() => null);
+      mediaAssets.push(media);
+    }
+  } else {
+    mediaAssets.push(...previewScenes.map(() => null));
+  }
+
+  const mediaServer = new EphemeralMediaServer(OUTPUT_DIR);
+  let mediaBaseUrl = "";
+  try {
+    mediaBaseUrl = await mediaServer.start();
+  } catch (err) {
+    console.warn("[VideoRenderer] Failed to start EphemeralMediaServer for motion previews:", err);
+  }
+
+  const clips: SceneMotionPreviewResult[] = [];
+  try {
+    for (let i = 0; i < previewScenes.length; i++) {
+      const scene = previewScenes[i];
+      options.onProgress?.(`Rendering motion preview ${i + 1}/${previewScenes.length}: ${scene.title}`);
+      const beatPlan = createPreviewBeatPlan(scene, i, previewScenes.length);
+      const beatCopyPlan = createPreviewBeatCopyPlan(scene);
+      const rendered = generateBeatAwareSceneHTML(
+        scene,
+        i,
+        previewScenes.length,
+        options.format,
+        beatPlan,
+        beatCopyPlan,
+        mediaAssets[i],
+        options.brandPrimary,
+        options.brandSecondary,
+        options.projectName,
+        mediaBaseUrl,
+        options.logoUrl,
+        options.websiteUrl,
+        options.contactPhone
+      );
+      const outputPath = path.join(options.outputDir, `clip_${String(i + 1).padStart(2, "0")}.mp4`);
+      await renderHTMLToSilentVideoSegment(rendered.html, outputPath, width, height, seconds, 12);
+      clips.push({
+        sceneId: scene.id,
+        sceneIndex: i,
+        title: scene.title,
+        path: outputPath,
+      });
+    }
+
+    const combinedPath = options.combineClips ? path.join(options.outputDir, "combined-preview.mp4") : null;
+    if (combinedPath) {
+      await assembleVideo(clips.map(clip => clip.path), combinedPath, options.format);
+    }
+    return { clips, combinedPath };
+  } finally {
+    await mediaServer.stop();
+  }
+}
+
 // ─── Main Render Functions ───────────────────────────────────────────────────
 
 /**
@@ -1490,7 +2427,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     "1:1": { width: 1080, height: 1080 },
   };
   const { width, height } = dimensions[format];
-  const fps = options.quality === "preview" ? 2 : options.quality === "draft" ? 12 : 30;
+  const fps = options.quality === "preview" ? 2 : options.quality === "draft" ? 12 : 60;
 
   if (timings) {
     timings.renderConfig = {
@@ -1507,6 +2444,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     };
     timings.notes.push("Frame capture uses Puppeteer screenshots sequentially for every rendered frame.");
     timings.notes.push("Each scene render opens a new Puppeteer browser/page, then FFmpeg encodes that scene.");
+    timings.notes.push(`Narration scenes are split into visual segments of ${MAX_VISUAL_SEGMENT_SECONDS}s or less to avoid static long scenes.`);
   }
 
   // ── Step 1: Generate TTS audio for all scenes ─────────────────────────────
@@ -1541,13 +2479,6 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     primary: brandPrimary || "#6366f1",
     secondary: brandSecondary || "#8b5cf6",
   };
-
-  const sceneInputs = scenes.map((scene, i) => ({
-    title: scene.title,
-    narration: scene.narration,
-    visualNotes: scene.visualNotes || undefined,
-    durationSeconds: audioFiles[i]?.duration || scene.durationSeconds || 5,
-  }));
 
   const mediaAssets: Array<StockMediaAsset | null> = [];
   const mediaUsage: MediaUsageMetadata = {
@@ -1688,14 +2619,98 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
     console.warn("[VideoRenderer] Failed to start EphemeralMediaServer, falling back to static images:", err);
   }
 
+  const visualSegments: VisualSceneSegment[] = [];
+  for (let i = 0; i < scenes.length; i++) {
+    const scene = scenes[i];
+    const beatPlan = ENV.useBeatRendering ? findBeatPlanForScene(scene, beatPlans) : null;
+    const beatCopyPlan = ENV.useBeatRendering ? findBeatCopyPlanForScene(scene, beatCopyPlans) : null;
+    const duration = audioFiles[i]?.duration || scene.durationSeconds || 5;
+    const visualSubScenes = createVisualSubScenes(scene, i, scenes.length, duration, beatCopyPlan);
+    const audioChunks = await splitAudioForVisualSegments(
+      audioFiles[i].path,
+      jobDir,
+      i,
+      visualSubScenes.map(subScene => subScene.durationSeconds ?? duration / visualSubScenes.length)
+    );
+
+    for (let segmentIndex = 0; segmentIndex < visualSubScenes.length; segmentIndex++) {
+      visualSegments.push({
+        sourceScene: scene,
+        scene: visualSubScenes[segmentIndex],
+        sourceSceneIndex: i,
+        visualIndex: segmentIndex,
+        visualCount: visualSubScenes.length,
+        audioPath: audioChunks[segmentIndex]?.path ?? audioFiles[i].path,
+        duration: audioChunks[segmentIndex]?.duration ?? visualSubScenes[segmentIndex].durationSeconds ?? duration / visualSubScenes.length,
+        media: mediaAssets[i],
+        beatPlan,
+        beatCopyPlan,
+      });
+    }
+  }
+
+  console.log(`[VideoRenderer] Split ${scenes.length} narration scenes into ${visualSegments.length} visual segments (max ${MAX_VISUAL_SEGMENT_SECONDS}s target).`);
+
   let htmlSlides: string[];
   const htmlGenerationStart = nowMs();
+  const renderStableVisualSegment = (segment: VisualSceneSegment, visualSegmentIndex: number): string => {
+    if (ENV.useBeatRendering && segment.beatPlan) {
+      const rendered = generateBeatAwareSceneHTML(
+        segment.scene,
+        visualSegmentIndex,
+        visualSegments.length,
+        format,
+        segment.beatPlan,
+        segment.beatCopyPlan,
+        segment.media,
+        brandPrimary,
+        brandSecondary,
+        projectName,
+        mediaBaseUrl,
+        brandIdentity?.logoUrl,
+        brandIdentity?.websiteUrl || websiteUrl,
+        brandIdentity?.contactPhone
+      );
+      beatRenderingMetadata.scenesUsed += 1;
+      beatRenderingMetadata.scenes.push(rendered.metadata);
+      return rendered.html;
+    }
+
+    if (ENV.useBeatRendering) {
+      beatRenderingMetadata.scenes.push({
+        sceneId: segment.sourceScene.id,
+        usedBeatRendering: false,
+        beatCount: 0,
+        overlaysGenerated: 0,
+        overlayTypes: [],
+        fallbackReason: "No BeatPlan was available for this visual segment.",
+      });
+    }
+
+    return generateFallbackSceneHTML(
+      segment.scene,
+      visualSegmentIndex,
+      visualSegments.length,
+      format,
+      brandPrimary,
+      brandSecondary,
+      projectName,
+      segment.media,
+      mediaBaseUrl
+    );
+  };
   
   try {
     if (process.env.VIDEOFORGE_AI_HTML === "1") {
       try {
+      const visualSceneInputs = visualSegments.map(segment => ({
+        title: segment.scene.title,
+        narration: segment.scene.narration,
+        visualNotes: segment.scene.visualNotes || undefined,
+        durationSeconds: segment.duration,
+      }));
       htmlSlides = await generateAllSceneHtml({
-        scenes: sceneInputs,
+        scenes: visualSceneInputs,
         theme: theme || "auto",
         brandColors,
         projectName: projectName || "VideoForge",
@@ -1707,9 +2722,9 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       });
       console.log(`[VideoRenderer] Generated ${htmlSlides.length} AI HTML slides`);
       if (ENV.useBeatRendering) {
-        for (const scene of scenes) {
+        for (const segment of visualSegments) {
           beatRenderingMetadata.scenes.push({
-            sceneId: scene.id,
+            sceneId: segment.sourceScene.id,
             usedBeatRendering: false,
             beatCount: 0,
             overlaysGenerated: 0,
@@ -1720,50 +2735,10 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       }
       } catch (err) {
         console.error("[VideoRenderer] AI slide generation failed, using stable renderer:", err);
-        htmlSlides = scenes.map((scene, i) => {
-          const beatPlan = ENV.useBeatRendering ? findBeatPlanForScene(scene, beatPlans) : null;
-          const beatCopyPlan = ENV.useBeatRendering ? findBeatCopyPlanForScene(scene, beatCopyPlans) : null;
-          if (ENV.useBeatRendering && beatPlan) {
-            const rendered = generateBeatAwareSceneHTML(scene, i, scenes.length, format, beatPlan, beatCopyPlan, mediaAssets[i], brandPrimary, brandSecondary, projectName, mediaBaseUrl);
-            beatRenderingMetadata.scenesUsed += 1;
-            beatRenderingMetadata.scenes.push(rendered.metadata);
-            return rendered.html;
-          }
-          if (ENV.useBeatRendering) {
-            beatRenderingMetadata.scenes.push({
-              sceneId: scene.id,
-              usedBeatRendering: false,
-              beatCount: 0,
-              overlaysGenerated: 0,
-              overlayTypes: [],
-              fallbackReason: "No BeatPlan was available for this scene.",
-            });
-          }
-          return generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i], mediaBaseUrl);
-        });
+        htmlSlides = visualSegments.map(renderStableVisualSegment);
       }
     } else {
-      htmlSlides = scenes.map((scene, i) => {
-        const beatPlan = ENV.useBeatRendering ? findBeatPlanForScene(scene, beatPlans) : null;
-        const beatCopyPlan = ENV.useBeatRendering ? findBeatCopyPlanForScene(scene, beatCopyPlans) : null;
-        if (ENV.useBeatRendering && beatPlan) {
-          const rendered = generateBeatAwareSceneHTML(scene, i, scenes.length, format, beatPlan, beatCopyPlan, mediaAssets[i], brandPrimary, brandSecondary, projectName, mediaBaseUrl);
-          beatRenderingMetadata.scenesUsed += 1;
-          beatRenderingMetadata.scenes.push(rendered.metadata);
-          return rendered.html;
-        }
-        if (ENV.useBeatRendering) {
-          beatRenderingMetadata.scenes.push({
-            sceneId: scene.id,
-            usedBeatRendering: false,
-            beatCount: 0,
-            overlaysGenerated: 0,
-            overlayTypes: [],
-            fallbackReason: "No BeatPlan was available for this scene.",
-          });
-        }
-        return generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i], mediaBaseUrl);
-      });
+      htmlSlides = visualSegments.map(renderStableVisualSegment);
     }
     const htmlGenerationMs = elapsedMs(htmlGenerationStart);
     if (timings) {
@@ -1783,39 +2758,53 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       console.warn(`[beatRendering] Job ${jobId} metadata skipped:`, err);
     }
 
-    // ── Step 3: Screenshot each HTML slide ───────────────────────────────────
+    // ── Step 3: Screenshot each visual segment ───────────────────────────────
     const segmentPaths: string[] = [];
     let outroDuration = 0;
 
-    for (let i = 0; i < scenes.length; i++) {
-      const scene = scenes[i];
-      const progressPct = Math.round((i / scenes.length) * 35) + 40; // 40-75%
+    for (let i = 0; i < visualSegments.length; i++) {
+      const segment = visualSegments[i];
+      const scene = segment.sourceScene;
+      const progressPct = Math.round((i / visualSegments.length) * 35) + 40; // 40-75%
       onProgress?.(
         progressPct,
         "rendering_scenes",
-        `Rendering animated scene ${i + 1}/${scenes.length}...`
+        `Rendering visual segment ${i + 1}/${visualSegments.length}: "${segment.scene.title}"`
       );
 
       const segmentPath = path.join(jobDir, `segment_${i.toString().padStart(3, "0")}.mp4`);
-      const html = htmlSlides[i] ?? generateFallbackSceneHTML(scene, i, scenes.length, format, brandPrimary, brandSecondary, projectName, mediaAssets[i], mediaBaseUrl);
-      const renderMetrics = await renderHTMLToVideoSegment(
-        html,
-        audioFiles[i].path,
-        segmentPath,
-        width,
-        height,
-        audioFiles[i].duration,
-        fps,
-        (frame, frameCount) => {
-          const sceneStart = 40 + (i / scenes.length) * 35;
-          const sceneSpan = 35 / scenes.length;
-          const progressPct = Math.min(79, Math.round(sceneStart + (frame / frameCount) * sceneSpan));
-          onProgress?.(
-            progressPct,
-            "rendering_scenes",
-            `Rendering scene ${i + 1}/${scenes.length} frame ${frame}/${frameCount}...`
-          );
-        }
+      const html = htmlSlides[i] ?? generateFallbackSceneHTML(
+        segment.scene,
+        i,
+        visualSegments.length,
+        format,
+        brandPrimary,
+        brandSecondary,
+        projectName,
+        segment.media,
+        mediaBaseUrl
+      );
+      const renderMetrics = await retryTransientScreenshotWork(
+        `visual segment ${i + 1}/${visualSegments.length}`,
+        () => renderHTMLToVideoSegment(
+          html,
+          segment.audioPath,
+          segmentPath,
+          width,
+          height,
+          segment.duration,
+          fps,
+          (frame, frameCount) => {
+            const sceneStart = 40 + (i / visualSegments.length) * 35;
+            const sceneSpan = 35 / visualSegments.length;
+            const progressPct = Math.min(79, Math.round(sceneStart + (frame / frameCount) * sceneSpan));
+            onProgress?.(
+              progressPct,
+              "rendering_scenes",
+              `Rendering visual segment ${i + 1}/${visualSegments.length} frame ${frame}/${frameCount}...`
+            );
+          }
+        )
       );
       if (timings) {
         const sceneTiming = getOrCreateSceneTiming(timings, scene.id);
@@ -1836,6 +2825,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
       primaryColor: brandPrimary,
       secondaryColor: brandSecondary,
       backgroundColor: brandBackground,
+      contactPhone: projectName?.toLowerCase().includes("symaxx") ? "+27 68 580 6084" : undefined,
     }) : null;
 
     if (!ENV.useBrandedOutro) {
@@ -1846,6 +2836,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
         brandName: brandIdentity?.brandName || projectName || "VideoForge",
         ctaText: brandIdentity?.ctaText || "",
         website: brandIdentity?.websiteUrl || websiteUrl,
+        contactPhone: brandIdentity?.contactPhone,
         socialLinksCount: brandIdentity?.socialLinks?.length ?? 0,
         duration: 0,
         fallbackReason: "VIDEOFORGE_USE_BRANDED_OUTRO is not enabled.",
@@ -1871,13 +2862,16 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
         onProgress?.(79, "rendering_scenes", "Rendering branded outro...");
         const outroPath = path.join(jobDir, `segment_${scenes.length.toString().padStart(3, "0")}_outro.mp4`);
         const outroHtml = generateOutroHTML(outroPlan, format, brandIdentity, brandPrimary, brandSecondary, brandBackground);
-        const outroMetrics = await renderHTMLToSilentVideoSegment(
-          outroHtml,
-          outroPath,
-          width,
-          height,
-          outroPlan.durationSeconds,
-          fps
+        const outroMetrics = await retryTransientScreenshotWork(
+          "branded outro",
+          () => renderHTMLToSilentVideoSegment(
+            outroHtml,
+            outroPath,
+            width,
+            height,
+            outroPlan.durationSeconds,
+            fps
+          )
         );
         if (timings) {
           timings.frameCaptureMs += outroMetrics.frameCaptureMs;
@@ -1894,6 +2888,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
           brandName: outroPlan.brandName,
           ctaText: outroPlan.ctaText,
           website: outroPlan.websiteUrl,
+          contactPhone: outroPlan.contactPhone,
           socialLinksCount: outroPlan.socialLinks?.length ?? 0,
           duration: outroPlan.durationSeconds,
           fallbackReason: null,
@@ -1909,6 +2904,7 @@ export async function renderAnimatedVideo(options: RenderOptions): Promise<Rende
           brandName: outroPlan.brandName,
           ctaText: outroPlan.ctaText,
           website: outroPlan.websiteUrl,
+          contactPhone: outroPlan.contactPhone,
           socialLinksCount: outroPlan.socialLinks?.length ?? 0,
           duration: 0,
           fallbackReason: err instanceof Error ? err.message : "Outro render failed.",
@@ -2008,7 +3004,7 @@ export async function renderPresenterVideo(options: RenderOptions): Promise<Rend
 
 async function checkSadTalkerAvailable(): Promise<boolean> {
   try {
-    const sadTalkerPath = path.resolve(process.env.HOME || "~", "SadTalker");
+    const sadTalkerPath = path.join(os.homedir(), "SadTalker");
     await fs.access(sadTalkerPath);
     return true;
   } catch {
@@ -2022,7 +3018,7 @@ async function runSadTalker(
   outputPath: string,
   onProgress?: (progress: number, stage: string, message: string) => void
 ): Promise<void> {
-  const sadTalkerPath = path.resolve(process.env.HOME || "~", "SadTalker");
+  const sadTalkerPath = path.join(os.homedir(), "SadTalker");
 
   onProgress?.(40, "rendering_scenes", "Running SadTalker lip-sync generation...");
 

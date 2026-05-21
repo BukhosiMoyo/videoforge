@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
@@ -37,6 +37,11 @@ import {
   AlertCircle,
   Palette,
   Play,
+  Volume2,
+  Upload,
+  ImageIcon,
+  Video,
+  X,
 } from "lucide-react";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -51,6 +56,45 @@ type IdeaSource = "scratch" | "roadmap";
 
 type FormatValue = "16:9" | "9:16" | "1:1";
 type QualityValue = "preview" | "draft" | "high";
+type ProjectIndustry =
+  | "dental"
+  | "real_estate"
+  | "saas"
+  | "ecommerce"
+  | "local_service"
+  | "professional_services"
+  | "agency"
+  | "generic";
+
+type VideoContext = {
+  name: string;
+  websiteUrl?: string;
+  inferredIndustry: ProjectIndustry;
+  targetAudience?: string;
+  conversionGoal?: string;
+  neutralAudienceFallback: string;
+  neutralGoalFallback: string;
+  brand?: {
+    ctaText?: string;
+  };
+};
+
+type RoadmapOption = {
+  id: number;
+  pageName: string;
+  pageUrl?: string | null;
+  videoGoal?: string | null;
+  audience?: string | null;
+  reason?: string | null;
+  priorityLevel?: string | null;
+};
+
+type LocalMediaAsset = {
+  id: number;
+  type: "image" | "video";
+  originalName: string;
+  fileSizeMb?: number | null;
+};
 
 interface WizardData {
   ideaSource: IdeaSource;
@@ -71,6 +115,7 @@ interface WizardData {
   websiteUrl: string;
   formats: FormatValue[];
   quality: QualityValue;
+  localMediaAssetIds: number[];
 }
 
 const INITIAL_DATA: WizardData = {
@@ -82,8 +127,8 @@ const INITIAL_DATA: WizardData = {
   duration: 60,
   extraInstructions: "",
   scriptId: null,
-  voiceId: "am_liam",
-  voiceName: "Liam",
+  voiceId: "coral",
+  voiceName: "Coral",
   voiceSpeed: 1.0,
   presenterId: null,
   presenterName: "",
@@ -92,6 +137,7 @@ const INITIAL_DATA: WizardData = {
   websiteUrl: "",
   formats: ["16:9", "9:16"],
   quality: "high",
+  localMediaAssetIds: [],
 };
 
 const STEPS = [
@@ -153,14 +199,109 @@ const THEME_OPTIONS = [
 ];
 
 const VOICE_OPTIONS = [
-  { id: "am_onyx",   name: "Onyx",    desc: "Deep, authoritative",   gender: "M" },
-  { id: "am_liam",   name: "Liam",    desc: "Warm, conversational",  gender: "M" },
-  { id: "bm_george", name: "George",  desc: "British, professional", gender: "M" },
-  { id: "bm_daniel", name: "Daniel",  desc: "Clear, neutral",        gender: "M" },
-  { id: "af_sarah",  name: "Sarah",   desc: "Bright, energetic",     gender: "F" },
-  { id: "af_nicole", name: "Nicole",  desc: "Soft, friendly",        gender: "F" },
-  { id: "bf_emma",   name: "Emma",    desc: "British, elegant",      gender: "F" },
+  { id: "coral",   name: "Coral",   desc: "Warm, conversational", gender: "F" },
+  { id: "marin",   name: "Marin",   desc: "Natural, premium",      gender: "M" },
+  { id: "cedar",   name: "Cedar",   desc: "Calm, polished",        gender: "M" },
+  { id: "verse",   name: "Verse",   desc: "Expressive, modern",    gender: "M" },
+  { id: "nova",    name: "Nova",    desc: "Bright, friendly",      gender: "F" },
+  { id: "sage",    name: "Sage",    desc: "Calm, measured",        gender: "F" },
+  { id: "onyx",    name: "Onyx",    desc: "Deep, authoritative",   gender: "M" },
+  { id: "shimmer", name: "Shimmer", desc: "Light, polished",       gender: "F" },
 ];
+
+const INDUSTRY_LABELS: Record<ProjectIndustry, string> = {
+  dental: "Dental",
+  real_estate: "Real estate",
+  saas: "SaaS",
+  ecommerce: "Ecommerce",
+  local_service: "Local service",
+  professional_services: "Professional services",
+  agency: "Agency",
+  generic: "Generic",
+};
+
+const PLACEHOLDER_SETS: Record<ProjectIndustry, string[]> = {
+  dental: [
+    "Teeth whitening patient explainer",
+    "What to expect during a dental checkup",
+    "Emergency dentist trust video",
+  ],
+  real_estate: [
+    "Property listing walkthrough",
+    "Buyer neighborhood guide",
+    "Seller trust video",
+  ],
+  saas: [
+    "Product onboarding walkthrough",
+    "Workflow automation explainer",
+    "Dashboard value demo",
+  ],
+  ecommerce: [
+    "Family-safe kitchen cleaning demo",
+    "How to choose the right cleaning product",
+    "Bathroom deep clean explainer",
+  ],
+  local_service: [
+    "Service process explainer",
+    "Local customer trust video",
+    "Before and after service demo",
+  ],
+  professional_services: [
+    "Service overview video",
+    "Client trust explainer",
+    "How the process works",
+  ],
+  agency: [
+    "Service overview video",
+    "Client results explainer",
+    "Campaign strategy walkthrough",
+  ],
+  generic: [
+    "Product overview video",
+    "Service explainer",
+    "Customer trust video",
+  ],
+};
+
+function titlePlaceholder(context?: VideoContext) {
+  const examples = PLACEHOLDER_SETS[context?.inferredIndustry ?? "generic"];
+  return `e.g. ${examples[0]}`;
+}
+
+function briefPlaceholder(context?: VideoContext) {
+  const examples = PLACEHOLDER_SETS[context?.inferredIndustry ?? "generic"];
+  return examples.join("\n");
+}
+
+function roadmapBrief(page: RoadmapOption) {
+  return [
+    page.videoGoal,
+    page.audience ? `Audience: ${page.audience}` : null,
+    page.reason ? `Reason: ${page.reason}` : null,
+  ].filter(Boolean).join("\n");
+}
+
+function ProjectContextCard({ context }: { context: VideoContext }) {
+  const rows = [
+    { label: "Creating for", value: context.name },
+    context.inferredIndustry !== "generic"
+      ? { label: "Industry", value: INDUSTRY_LABELS[context.inferredIndustry] }
+      : null,
+    context.targetAudience ? { label: "Audience", value: context.targetAudience } : null,
+    context.conversionGoal ? { label: "Goal", value: context.conversionGoal } : null,
+  ].filter((row): row is { label: string; value: string } => !!row?.value);
+
+  return (
+    <div className="p-4 rounded-xl border border-border/50 bg-muted/20 space-y-2">
+      {rows.map((row) => (
+        <div key={row.label} className="grid gap-2 sm:grid-cols-[92px_1fr] text-xs">
+          <span className="font-semibold text-muted-foreground">{row.label}</span>
+          <span className="text-foreground">{row.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const slideVariants = {
   enter:  (dir: number) => ({ x: dir > 0 ? 40 : -40, opacity: 0 }),
@@ -224,6 +365,16 @@ export default function CreateVideoWizard({ open, onOpenChange, projectId }: Pro
     { projectId },
     { enabled: open }
   );
+  const { data: videoContext } = trpc.projects.getVideoContext.useQuery(
+    { projectId },
+    { enabled: open }
+  );
+
+  useEffect(() => {
+    if (open && videoContext?.websiteUrl) {
+      update({ websiteUrl: videoContext.websiteUrl });
+    }
+  }, [open, videoContext?.websiteUrl]);
 
   // Presenters for step 4
   const { data: presenters } = trpc.presenter.list.useQuery(
@@ -289,6 +440,7 @@ export default function CreateVideoWizard({ open, onOpenChange, projectId }: Pro
       avatarEngine: data.avatarEngine,
       theme: data.theme,
       websiteUrl: data.websiteUrl || undefined,
+      localMediaAssetIds: data.localMediaAssetIds.length ? data.localMediaAssetIds : undefined,
     });
   };
 
@@ -346,11 +498,11 @@ export default function CreateVideoWizard({ open, onOpenChange, projectId }: Pro
               exit="exit"
               transition={{ duration: 0.2, ease: "easeInOut" }}
             >
-              {step === 1 && <Step1Idea data={data} update={update} roadmapPages={roadmapPages} />}
+              {step === 1 && <Step1Idea data={data} update={update} roadmapPages={roadmapPages} videoContext={videoContext} />}
               {step === 2 && <Step2Script data={data} update={update} isGenerating={isGenerating} onGenerate={handleGenerateScript} />}
               {step === 3 && <Step3Voice data={data} update={update} />}
               {step === 4 && <Step4Presenter data={data} update={update} presenters={presenters} />}
-              {step === 5 && <Step5Render data={data} update={update} />}
+              {step === 5 && <Step5Render projectId={projectId} data={data} update={update} />}
             </motion.div>
           </AnimatePresence>
         </div>
@@ -430,11 +582,13 @@ export default function CreateVideoWizard({ open, onOpenChange, projectId }: Pro
 
 // ─── Step 1: Idea ─────────────────────────────────────────────────────────────
 
-function Step1Idea({ data, update, roadmapPages }: {
+function Step1Idea({ data, update, roadmapPages, videoContext }: {
   data: WizardData;
   update: (p: Partial<WizardData>) => void;
-  roadmapPages?: Array<{ id: number; pageName: string; pageUrl?: string | null }>;
+  roadmapPages?: RoadmapOption[];
+  videoContext?: VideoContext;
 }) {
+  const hasRoadmap = !!roadmapPages?.length;
   return (
     <div className="space-y-5">
       <div>
@@ -442,11 +596,15 @@ function Step1Idea({ data, update, roadmapPages }: {
         <p className="text-sm text-muted-foreground mt-1">Start from a fresh idea or pick a page from your roadmap.</p>
       </div>
 
+      {videoContext && (
+        <ProjectContextCard context={videoContext} />
+      )}
+
       {/* Source selector */}
       <div className="grid grid-cols-2 gap-2">
         {[
           { value: "scratch" as const, label: "Fresh Idea", desc: "Write from scratch", icon: Lightbulb },
-          { value: "roadmap" as const, label: "From Roadmap", desc: "Use a roadmap page", icon: Map },
+          { value: "roadmap" as const, label: "From Roadmap", desc: hasRoadmap ? `${roadmapPages.length} item${roadmapPages.length === 1 ? "" : "s"}` : "Use a roadmap item", icon: Map },
         ].map(opt => {
           const Icon = opt.icon;
           const active = data.ideaSource === opt.value;
@@ -476,7 +634,7 @@ function Step1Idea({ data, update, roadmapPages }: {
             <Input
               value={data.videoTitle}
               onChange={e => update({ videoTitle: e.target.value })}
-              placeholder="e.g. Product Overview Video"
+              placeholder={titlePlaceholder(videoContext)}
               className="bg-muted/20 border-border/50"
             />
           </div>
@@ -485,7 +643,7 @@ function Step1Idea({ data, update, roadmapPages }: {
             <Textarea
               value={data.videoIdea}
               onChange={e => update({ videoIdea: e.target.value })}
-              placeholder="Describe what the video should cover, key points, target audience..."
+              placeholder={briefPlaceholder(videoContext)}
               rows={3}
               className="bg-muted/20 border-border/50 resize-none"
             />
@@ -503,13 +661,23 @@ function Step1Idea({ data, update, roadmapPages }: {
               {roadmapPages.map(page => (
                 <button
                   key={page.id}
-                  onClick={() => update({ roadmapPageId: page.id, roadmapPageName: page.pageName, videoTitle: page.pageName })}
+                  onClick={() => update({
+                    roadmapPageId: page.id,
+                    roadmapPageName: page.pageName,
+                    videoTitle: page.pageName,
+                    videoIdea: roadmapBrief(page),
+                  })}
                   className={cn(
                     "w-full p-3 rounded-lg border flex items-center justify-between transition-all text-left",
                     data.roadmapPageId === page.id ? "border-amber-500/60 bg-amber-500/10" : "border-border/50 hover:border-amber-500/30"
                   )}
                 >
-                  <span className="text-sm font-medium">{page.pageName}</span>
+                  <span className="min-w-0">
+                    <span className="text-sm font-medium block truncate">{page.pageName}</span>
+                    {page.videoGoal && (
+                      <span className="text-xs text-muted-foreground line-clamp-1 mt-0.5">{page.videoGoal}</span>
+                    )}
+                  </span>
                   {data.roadmapPageId === page.id && <Check className="w-4 h-4 text-amber-400" />}
                 </button>
               ))}
@@ -628,15 +796,78 @@ function Step3Voice({ data, update }: {
   data: WizardData;
   update: (p: Partial<WizardData>) => void;
 }) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const requestedPreviewRef = useRef<{ voiceId: string; speed: number } | null>(null);
+  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const [loadingVoiceId, setLoadingVoiceId] = useState<string | null>(null);
+
+  const stopCurrentPreview = () => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+      audio.src = "";
+      audioRef.current = null;
+    }
+    setPlayingVoiceId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      requestedPreviewRef.current = null;
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        audio.src = "";
+      }
+      audioRef.current = null;
+    };
+  }, []);
+
   const previewMutation = trpc.voices.preview.useMutation({
-    onSuccess: ({ url }) => {
+    onSuccess: ({ url }, variables) => {
+      const requested = requestedPreviewRef.current;
+      if (!requested || requested.voiceId !== variables.voiceId || requested.speed !== variables.speed) return;
+
       const audio = new Audio(`${window.location.origin}${url}`);
-      audio.play().catch(() => toast.error("Could not play voice preview"));
+      audioRef.current = audio;
+      setLoadingVoiceId(null);
+      setPlayingVoiceId(variables.voiceId);
+
+      audio.onended = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setPlayingVoiceId(null);
+        }
+      };
+      audio.onerror = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setPlayingVoiceId(null);
+        }
+      };
+      audio.play().catch(() => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setPlayingVoiceId(null);
+        }
+        toast.error("Could not play voice preview");
+      });
     },
-    onError: (err) => toast.error(err.message),
+    onError: (err, variables) => {
+      const requested = requestedPreviewRef.current;
+      if (requested?.voiceId === variables?.voiceId) {
+        setLoadingVoiceId(null);
+      }
+      toast.error(err.message);
+    },
   });
 
   const playPreview = (voiceId: string) => {
+    if (loadingVoiceId === voiceId || playingVoiceId === voiceId) return;
+    stopCurrentPreview();
+    requestedPreviewRef.current = { voiceId, speed: data.voiceSpeed };
+    setLoadingVoiceId(voiceId);
     previewMutation.mutate({ voiceId, speed: data.voiceSpeed });
   };
 
@@ -650,6 +881,8 @@ function Step3Voice({ data, update }: {
       <div className="grid grid-cols-2 gap-2">
         {VOICE_OPTIONS.map(voice => {
           const active = data.voiceId === voice.id;
+          const isLoading = loadingVoiceId === voice.id;
+          const isPlaying = playingVoiceId === voice.id;
           return (
             <button
               key={voice.id}
@@ -683,10 +916,20 @@ function Step3Voice({ data, update }: {
                     playPreview(voice.id);
                   }
                 }}
-                className="ml-auto h-8 w-8 rounded-lg border border-border/50 bg-muted/20 hover:bg-violet-500/10 hover:border-violet-500/40 flex items-center justify-center shrink-0"
-                aria-label={`Play ${voice.name} preview`}
+                className={cn(
+                  "ml-auto h-8 w-8 rounded-lg border border-border/50 bg-muted/20 hover:bg-violet-500/10 hover:border-violet-500/40 flex items-center justify-center shrink-0",
+                  (isLoading || isPlaying) && "border-violet-500/60 bg-violet-500/15 text-violet-300"
+                )}
+                aria-disabled={isLoading || isPlaying}
+                aria-label={isPlaying ? `${voice.name} preview playing` : `Play ${voice.name} preview`}
               >
-                <Play className="w-3.5 h-3.5" />
+                {isLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : isPlaying ? (
+                  <Volume2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Play className="w-3.5 h-3.5" />
+                )}
               </span>
               {active && <Check className="w-4 h-4 text-violet-400" />}
             </button>
@@ -843,10 +1086,24 @@ function Step4Presenter({ data, update, presenters }: {
 
 // ─── Step 5: Render ───────────────────────────────────────────────────────────
 
-function Step5Render({ data, update }: {
+function Step5Render({ projectId, data, update }: {
+  projectId: number;
   data: WizardData;
   update: (p: Partial<WizardData>) => void;
 }) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const utils = trpc.useUtils();
+  const { data: mediaAssets = [] } = trpc.mediaAssets.listByProject.useQuery({ projectId });
+  const deleteMediaMutation = trpc.mediaAssets.delete.useMutation({
+    onSuccess: (_result, variables) => {
+      update({ localMediaAssetIds: data.localMediaAssetIds.filter(id => id !== variables.id) });
+      utils.mediaAssets.listByProject.invalidate({ projectId });
+      toast.success("Media removed");
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
   const toggleFormat = (value: FormatValue) => {
     const current = data.formats;
     if (current.includes(value)) {
@@ -854,6 +1111,40 @@ function Step5Render({ data, update }: {
       update({ formats: current.filter(f => f !== value) });
     } else {
       update({ formats: [...current, value] });
+    }
+  };
+
+  const toggleLocalMedia = (id: number) => {
+    const selected = data.localMediaAssetIds.includes(id);
+    update({
+      localMediaAssetIds: selected
+        ? data.localMediaAssetIds.filter(assetId => assetId !== id)
+        : [...data.localMediaAssetIds, id],
+    });
+  };
+
+  const handleLocalMediaUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploadingMedia(true);
+    try {
+      const formData = new FormData();
+      Array.from(files).forEach(file => formData.append("media", file));
+      const response = await fetch(`/api/projects/${projectId}/media`, {
+        method: "POST",
+        body: formData,
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || "Upload failed");
+      const uploaded = (payload.assets ?? []) as LocalMediaAsset[];
+      const uploadedIds = uploaded.map(asset => asset.id).filter(Boolean);
+      update({ localMediaAssetIds: [...data.localMediaAssetIds, ...uploadedIds] });
+      await utils.mediaAssets.listByProject.invalidate({ projectId });
+      toast.success(`${uploadedIds.length} media file${uploadedIds.length === 1 ? "" : "s"} added`);
+    } catch (err: any) {
+      toast.error(err.message || "Upload failed");
+    } finally {
+      setUploadingMedia(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
@@ -927,6 +1218,94 @@ function Step5Render({ data, update }: {
           placeholder="https://yourwebsite.com — extract brand colors automatically"
           className="w-full px-3 py-2 rounded-lg border border-border/50 bg-muted/20 text-sm placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-violet-500/50"
         />
+      </div>
+
+      {/* Local media */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <Label className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">Local Media</Label>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            disabled={uploadingMedia}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            {uploadingMedia ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+            Add files
+          </Button>
+        </div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*,video/*"
+          multiple
+          className="hidden"
+          onChange={event => handleLocalMediaUpload(event.target.files)}
+        />
+        {mediaAssets.length > 0 && (
+          <div className="grid grid-cols-3 gap-2">
+            {(mediaAssets as LocalMediaAsset[]).map(asset => {
+              const selected = data.localMediaAssetIds.includes(asset.id);
+              const MediaIcon = asset.type === "video" ? Video : ImageIcon;
+              return (
+                <div
+                  key={asset.id}
+                  className={cn(
+                    "group relative overflow-hidden rounded-xl border bg-muted/10",
+                    selected ? "border-rose-500/60 shadow-md shadow-rose-500/10" : "border-border/50"
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleLocalMedia(asset.id)}
+                    className="block w-full text-left"
+                  >
+                    <div className="aspect-video bg-muted/30 overflow-hidden">
+                      {asset.type === "image" ? (
+                        <img
+                          src={`/api/project-media/${asset.id}/file`}
+                          alt=""
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <video
+                          src={`/api/project-media/${asset.id}/file`}
+                          muted
+                          playsInline
+                          className="h-full w-full object-cover"
+                        />
+                      )}
+                    </div>
+                    <div className="p-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <MediaIcon className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                        <span className="text-xs font-medium truncate">{asset.originalName}</span>
+                      </div>
+                      {asset.fileSizeMb != null && (
+                        <span className="text-[10px] text-muted-foreground">{asset.fileSizeMb} MB</span>
+                      )}
+                    </div>
+                    {selected && (
+                      <div className="absolute top-2 right-2 w-5 h-5 rounded-full bg-rose-500 flex items-center justify-center">
+                        <Check className="w-3 h-3 text-white" />
+                      </div>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="absolute top-2 left-2 w-5 h-5 rounded-full bg-black/60 text-white opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center"
+                    onClick={() => deleteMediaMutation.mutate({ id: asset.id })}
+                    aria-label="Remove media"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Export Formats — multi-select checkboxes */}

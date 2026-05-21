@@ -25,6 +25,7 @@ export type ProjectVideoContext = {
     secondaryColor?: string;
     backgroundColor?: string;
     ctaText?: string;
+    logoUrl?: string;
   };
   roadmapItems?: {
     title: string;
@@ -246,6 +247,7 @@ export function buildProjectVideoContextFromRecords(
       secondaryColor: clean(project.brandSecondary),
       backgroundColor: clean(project.brandBackground),
       ctaText: clean(project.ctaText),
+      logoUrl: clean(project.logoUrl),
     },
     roadmapItems,
     inferredIndustry,

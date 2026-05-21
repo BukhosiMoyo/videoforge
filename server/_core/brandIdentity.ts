@@ -22,6 +22,7 @@ export type BrandIdentity = {
   secondaryColor?: string;
   backgroundColor?: string;
   ctaText?: string;
+  contactPhone?: string;
 };
 
 export type OutroPlan = {
@@ -36,6 +37,7 @@ export type OutroPlan = {
     label?: string;
     url: string;
   }[];
+  contactPhone?: string;
   visualStyle: "clean" | "bold" | "minimal" | "cinematic";
 };
 
@@ -45,6 +47,7 @@ export type OutroMetadata = {
   brandName: string;
   ctaText: string;
   website?: string;
+  contactPhone?: string;
   socialLinksCount: number;
   duration: number;
   fallbackReason?: string | null;
@@ -91,6 +94,7 @@ export function createOutroPlan(brandIdentity: BrandIdentity | undefined): Outro
     ctaText: nonEmpty(brandIdentity?.ctaText) ?? "Ready to grow?",
     websiteUrl: nonEmpty(brandIdentity?.websiteUrl),
     socialLinks: normalizeSocialLinks(brandIdentity?.socialLinks),
+    contactPhone: nonEmpty(brandIdentity?.contactPhone),
     visualStyle: "clean",
   };
 }

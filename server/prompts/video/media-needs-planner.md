@@ -17,6 +17,10 @@ Requirements:
 - Use SceneMemory to avoid repeated media themes.
 - Use VisualStrategy to preserve full-video cohesion.
 - Avoid repeated queries across the video.
+- Avoid repeating the same person-at-laptop, office-meeting, abstract-AI, or generic dashboard visual across multiple scenes.
+- For social media topics, do not request cash-register or cash-payment footage unless the scene is explicitly about sales checkout.
+- For AI topics, prefer practical workflow footage, dashboards, automations, or interface-like visuals over magic tricks.
+- For CTA beats, request website/contact visuals where relevant.
 - Keep every query practical for stock search.
 - For software, service, product, education, healthcare, property, and commerce topics, prefer real human or product context over abstract visuals. Do not request neon waves, particles, digital tunnels, or generic AI backgrounds unless explicitly requested.
 Avoid shallow queries:

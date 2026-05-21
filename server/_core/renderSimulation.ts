@@ -6,7 +6,7 @@
  */
 
 import { inArray, eq } from "drizzle-orm";
-import { renderJobs, videos } from "../../drizzle/schema";
+import { renderJobs, videos, type ProjectMediaAsset } from "../../drizzle/schema";
 import {
   updateRenderJob,
   createVideo,
@@ -41,6 +41,7 @@ import {
   writeMediaSelectionPlanMetadata,
 } from "./mediaSelectionPlan.js";
 import { normalizeSocialLinks, type BrandIdentity } from "./brandIdentity.js";
+import { discoverWebsiteLogoUrl } from "./websiteBrandAssets.js";
 import {
   createRenderTimingMetadata,
   elapsedMs,
@@ -52,6 +53,38 @@ import { getStockMediaTiming, resetStockMediaTiming } from "./stockMedia.js";
 
 // Track active renders to avoid duplicate processing
 const activeRenders = new Set<number>();
+
+function normalizeLocalMediaAssetIds(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map(item => typeof item === "number" ? item : Number.parseInt(String(item), 10))
+    .filter((item, index, all) => Number.isFinite(item) && item > 0 && all.indexOf(item) === index);
+}
+
+function buildLocalSelectedMediaAssets(scenes: Scene[], assets: ProjectMediaAsset[]): SelectedMediaAsset[] {
+  if (assets.length === 0) return [];
+  return scenes.map((scene, index) => {
+    const asset = assets[index % assets.length];
+    return {
+      needId: `local-${asset.id}-scene-${scene.id}`,
+      sceneId: scene.id,
+      role: "primary",
+      provider: "local",
+      providerId: String(asset.id),
+      type: asset.type === "video" ? "video" : "photo",
+      query: asset.originalName,
+      localPath: asset.localPath,
+      posterPath: asset.posterPath ?? undefined,
+      sourceUrl: `local://project-media/${asset.id}`,
+      photographer: "Local upload",
+      attribution: "Local media",
+      safeZone: "center",
+      compositionNeed: "Use as the primary scene media without covering aligned text.",
+      score: 100,
+      scoreReasons: ["Selected local project media"],
+    };
+  });
+}
 
 /**
  * Start the real render pipeline for a job.
@@ -128,6 +161,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
     let projectContext: ProjectVideoContext | undefined;
     let visualStrategy: VisualStrategy | null = null;
     let sceneMemory: SceneMemory = createEmptySceneMemory();
+    let localSelectedMediaAssetsForRender: SelectedMediaAsset[] = [];
     let selectedMediaAssetsForRender: SelectedMediaAsset[] = [];
     let beatPlansForRender: BeatPlan[] = [];
     let beatCopyPlansForRender: BeatCopyPlan[] = [];
@@ -146,15 +180,17 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
         projectTone = project.tone;
         targetAudience = project.targetAudience;
         conversionGoal = project.conversionGoal;
+        const logoUrl = project.logoUrl ?? await discoverWebsiteLogoUrl(project.websiteUrl).catch(() => undefined);
         brandIdentity = {
           brandName: project.name,
-          logoUrl: project.logoUrl ?? undefined,
+          logoUrl: logoUrl ?? undefined,
           websiteUrl: project.websiteUrl ?? undefined,
           socialLinks: normalizeSocialLinks(project.socialLinks),
           primaryColor: project.brandPrimary ?? undefined,
           secondaryColor: project.brandSecondary ?? undefined,
           backgroundColor: project.brandBackground ?? undefined,
           ctaText: project.ctaText ?? undefined,
+          contactPhone: project.name.toLowerCase().includes("symaxx") ? "+27 68 580 6084" : undefined,
         };
       }
     } catch (_) { /* best effort */ }
@@ -163,6 +199,21 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
     videoTitle = script.title || `Video #${job.id}`;
     theme = ((job as any).theme as VideoTheme) || "auto";
     if ((job as any).websiteUrl) websiteUrl = (job as any).websiteUrl;
+
+    try {
+      const localMediaAssetIds = normalizeLocalMediaAssetIds(job.localMediaAssetIds);
+      if (localMediaAssetIds.length > 0) {
+        const { getProjectMediaAssetsByIds } = await import("../db");
+        const localAssets = await getProjectMediaAssetsByIds(localMediaAssetIds, job.userId, job.projectId);
+        localSelectedMediaAssetsForRender = buildLocalSelectedMediaAssets(scenes, localAssets);
+        selectedMediaAssetsForRender = localSelectedMediaAssetsForRender;
+        if (localSelectedMediaAssetsForRender.length > 0) {
+          console.log(`[localMedia] Job ${job.id} using ${localAssets.length} selected local media asset(s).`);
+        }
+      }
+    } catch (err) {
+      console.warn(`[localMedia] Job ${job.id} local media selection skipped:`, err);
+    }
 
     try {
       const metadataStart = nowMs();
@@ -203,7 +254,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
     if (visualStrategy) {
       try {
         const musicStart = nowMs();
-        backgroundMusic = await selectMusicForStrategy(visualStrategy);
+        backgroundMusic = await selectMusicForStrategy(visualStrategy, `${job.projectId}:${job.id}:${script.title ?? ""}`);
         const metadataStart = nowMs();
         const musicMetadataPath = await writeMusicMetadata(job.id, {
           enabled: !!backgroundMusic,
@@ -363,7 +414,11 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
               timings.mediaSelectionPreviewMs += elapsedMs(previewStart);
               timings.mediaMs += timings.mediaSelectionPreviewMs;
               timings.posterFrameExtractionMs += previewStockTiming.posterFrameExtractionMs;
-              selectedMediaAssetsForRender = previewMediaSelectionPlan.selectedAssets;
+              const localSceneIds = new Set(localSelectedMediaAssetsForRender.map(asset => asset.sceneId));
+              selectedMediaAssetsForRender = [
+                ...localSelectedMediaAssetsForRender,
+                ...previewMediaSelectionPlan.selectedAssets.filter(asset => !localSceneIds.has(asset.sceneId)),
+              ];
               const mediaSelectionMetadataStart = nowMs();
               const mediaSelectionPath = await writeMediaSelectionPlanMetadata(job.id, previewMediaSelectionPlan);
               timings.metadataWritingMs += elapsedMs(mediaSelectionMetadataStart);
@@ -397,7 +452,7 @@ export async function simulateRenderJobProgress(jobId: number, startProgress: nu
       projectId: job.projectId,
       scriptId: job.scriptId,
       scenes,
-      voiceId: job.voiceId || "am_liam",
+      voiceId: job.voiceId || "coral",
       voiceSpeed: job.voiceSpeed || 1.0,
       format: (job.format || "16:9") as "16:9" | "9:16" | "1:1",
       quality: (job.quality || "high") as "preview" | "draft" | "high",

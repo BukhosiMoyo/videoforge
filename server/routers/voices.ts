@@ -5,19 +5,19 @@ import { protectedProcedure, router } from "../_core/trpc";
 import { createVoiceProfile, getVoiceProfiles, getVoiceProfilesForProject } from "../db";
 import { generateTTSAudio } from "../_core/videoRenderer";
 
-export const KOKORO_VOICES = [
-  { id: "am_onyx",   name: "Onyx",   gender: "Male",   accent: "American", character: "Deep, authoritative, confident" },
-  { id: "am_liam",   name: "Liam",   gender: "Male",   accent: "American", character: "Energetic, clear, engaging" },
-  { id: "bm_george", name: "George", gender: "Male",   accent: "British",  character: "Warm, measured, professional" },
-  { id: "bm_daniel", name: "Daniel", gender: "Male",   accent: "British",  character: "Clear, neutral, corporate" },
-  { id: "bm_lewis",  name: "Lewis",  gender: "Male",   accent: "British",  character: "Smooth, premium, refined" },
-  { id: "af_sarah",  name: "Sarah",  gender: "Female", accent: "American", character: "Clear, professional, versatile" },
-  { id: "af_nicole", name: "Nicole", gender: "Female", accent: "American", character: "Warm, conversational, approachable" },
-  { id: "bf_emma",   name: "Emma",   gender: "Female", accent: "British",  character: "Crisp, authoritative, polished" },
+export const OPENAI_VOICES = [
+  { id: "coral",   name: "Coral",   gender: "Female", accent: "Conversational", character: "Warm, natural, approachable" },
+  { id: "marin",   name: "Marin",   gender: "Male",   accent: "Premium",        character: "Polished, clear, high quality" },
+  { id: "cedar",   name: "Cedar",   gender: "Male",   accent: "Premium",        character: "Calm, confident, high quality" },
+  { id: "verse",   name: "Verse",   gender: "Male",   accent: "Conversational", character: "Expressive, engaging, modern" },
+  { id: "nova",    name: "Nova",    gender: "Female", accent: "American",       character: "Bright, clear, friendly" },
+  { id: "sage",    name: "Sage",    gender: "Female", accent: "Conversational", character: "Measured, calm, thoughtful" },
+  { id: "onyx",    name: "Onyx",    gender: "Male",   accent: "American",       character: "Deep, authoritative, confident" },
+  { id: "shimmer", name: "Shimmer", gender: "Female", accent: "American",       character: "Light, upbeat, polished" },
 ] as const;
 
 export const voicesRouter = router({
-  list: protectedProcedure.query(() => KOKORO_VOICES),
+  list: protectedProcedure.query(() => OPENAI_VOICES),
 
   preview: protectedProcedure
     .input(
@@ -27,7 +27,7 @@ export const voicesRouter = router({
       })
     )
     .mutation(async ({ input }) => {
-      const voice = KOKORO_VOICES.find(v => v.id === input.voiceId);
+      const voice = OPENAI_VOICES.find(v => v.id === input.voiceId);
       if (!voice) throw new Error("Voice not found");
 
       const previewDir = path.resolve(process.cwd(), "output", "voice-previews");
@@ -40,7 +40,7 @@ export const voicesRouter = router({
         await fs.access(outputPath);
       } catch {
         await generateTTSAudio(
-          `Hi, this is ${voice.name}. This is a high quality sample voice for your VideoForge social media video narration.`,
+          `Hi, this is ${voice.name}. Here is how your video narration will sound for a warm, conversational Symaxx marketing video.`,
           voice.id,
           input.speed,
           outputPath

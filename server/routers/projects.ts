@@ -27,6 +27,10 @@ export const projectsRouter = router({
     .input(z.object({ id: z.number() }))
     .query(({ input }) => getProjectById(input.id)),
 
+  getVideoContext: protectedProcedure
+    .input(z.object({ projectId: z.number() }))
+    .query(({ ctx, input }) => buildProjectVideoContext(input.projectId, ctx.user.id)),
+
   create: protectedProcedure
     .input(
       z.object({

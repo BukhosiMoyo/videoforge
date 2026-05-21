@@ -10,7 +10,7 @@ export type SelectedMediaAsset = {
   sceneId: number;
   beatId?: string;
   role: "primary" | "cutaway" | "texture" | "background" | "overlay";
-  provider: "pexels" | "unsplash";
+  provider: "pexels" | "unsplash" | "local";
   providerId?: string;
   type: "video" | "photo";
   query: string;

@@ -44,6 +44,54 @@ export function normalizeIdeaLines(ideasText: string): string[] {
     .slice(0, 50);
 }
 
+function decodeXmlText(value: string): string {
+  return value
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'");
+}
+
+function isPageUrl(value: string): boolean {
+  return !/\.(xml|png|jpe?g|gif|webp|css|js|pdf|zip)(\?|#|$)/i.test(value);
+}
+
+export function normalizeComparableUrl(rawUrl: string): string {
+  const url = normalizeWebsiteUrl(rawUrl);
+  url.hash = "";
+  url.search = "";
+  url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  return url.toString().toLowerCase();
+}
+
+export function parseSitemapXml(xml: string): string[] {
+  if (Buffer.byteLength(xml, "utf8") > MAX_SITEMAP_BYTES) {
+    throw new Error("Sitemap file is too large");
+  }
+
+  const matches = Array.from(xml.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/gi));
+  const urls = matches
+    .map((match) => decodeXmlText(match[1] ?? "").trim())
+    .filter((value) => value.length > 0)
+    .filter(isPageUrl);
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const url of urls) {
+    try {
+      const comparable = normalizeComparableUrl(url);
+      if (seen.has(comparable)) continue;
+      seen.add(comparable);
+      unique.push(normalizeWebsiteUrl(url).toString());
+    } catch {
+      // Sitemaps should use absolute URLs; ignore malformed entries.
+    }
+  }
+  return unique.slice(0, 80);
+}
+
 function isPrivateIp(address: string): boolean {
   const family = net.isIP(address);
   if (family === 4) {
@@ -143,11 +191,7 @@ export async function fetchSitemapUrls(rawUrl: string): Promise<string[]> {
 
   if (!xml) return [baseUrl.toString()];
 
-  const locMatches = xml.match(/<loc>([^<]+)<\/loc>/g) ?? [];
-  const urls = locMatches
-    .map((match) => match.replace(/<\/?loc>/g, "").trim())
-    .filter((url) => !/\.(xml|png|jpe?g|gif|webp|css|js|pdf)(\?|$)/i.test(url))
-    .slice(0, 40);
+  const urls = parseSitemapXml(xml).slice(0, 40);
   return urls.length > 0 ? urls : [baseUrl.toString()];
 }
 

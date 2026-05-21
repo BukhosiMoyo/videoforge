@@ -298,7 +298,7 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
     payload.tool_choice = normalizedToolChoice;
   }
 
-  payload.max_tokens = ENV.openAiApiKey ? 4096 : 32768;
+  payload.max_tokens = params.maxTokens ?? params.max_tokens ?? (ENV.openAiApiKey ? 4096 : 32768);
   
   if (!ENV.openAiApiKey) {
     payload.thinking = {

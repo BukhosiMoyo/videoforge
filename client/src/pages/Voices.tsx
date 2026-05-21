@@ -1,29 +1,50 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
-import { Mic2, Play, Star, Check, Volume2, Gauge } from "lucide-react";
+import { Mic2, Play, Star, Check, Volume2, Gauge, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { toast } from "sonner";
 import { useParams } from "wouter";
 
 const VOICE_SAMPLES: Record<string, string> = {
-  am_onyx:   "Deep, authoritative voice. Perfect for corporate and premium brand videos.",
-  am_liam:   "Energetic and clear. Great for tech, SaaS, and startup content.",
-  bm_george: "Warm British tone. Ideal for professional service firms.",
-  bm_daniel: "Neutral British accent. Versatile for any business content.",
-  bm_lewis:  "Smooth and refined. Best for luxury and premium positioning.",
-  af_sarah:  "Clear American female voice. Professional and versatile.",
-  af_nicole: "Warm and conversational. Approachable for service businesses.",
-  bf_emma:   "Crisp British female voice. Authoritative and polished.",
+  coral:   "Warm and conversational. Approachable for service businesses.",
+  marin:   "Natural and premium. Good for polished brand narration.",
+  cedar:   "Calm and confident. Strong for B2B and professional services.",
+  verse:   "Expressive and modern. Good for energetic marketing videos.",
+  nova:    "Bright and clear. Versatile for general business content.",
+  sage:    "Measured and calm. Good for thoughtful explainer videos.",
+  onyx:    "Deep, authoritative voice. Best for premium positioning.",
+  shimmer: "Light and polished. Good for friendly social content.",
 };
+
+const DEFAULT_VOICE_ID = "coral";
+const LEGACY_VOICE_IDS: Record<string, string> = {
+  am_liam: "coral",
+  am_onyx: "onyx",
+  bm_george: "cedar",
+  bm_daniel: "verse",
+  bm_lewis: "marin",
+  af_sarah: "nova",
+  af_nicole: "coral",
+  bf_emma: "shimmer",
+};
+
+function normalizeVoiceId(voiceId: string | null | undefined) {
+  if (!voiceId) return DEFAULT_VOICE_ID;
+  return LEGACY_VOICE_IDS[voiceId] ?? voiceId;
+}
 
 export default function Voices() {
   const params = useParams<{ projectId: string }>();
   const projectId = parseInt(params.projectId ?? "0", 10);
-  const [selectedVoice, setSelectedVoice] = useState("am_onyx");
-  const [speed, setSpeed] = useState(1.2);
+  const [selectedVoice, setSelectedVoice] = useState(DEFAULT_VOICE_ID);
+  const [speed, setSpeed] = useState(1.0);
   const [pitch, setPitch] = useState(1.0);
   const [savedVoice, setSavedVoice] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const requestedPreviewRef = useRef<{ voiceId: string; speed: number } | null>(null);
+  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const [loadingVoiceId, setLoadingVoiceId] = useState<string | null>(null);
 
   const { data: voices = [] } = trpc.voices.list.useQuery();
   const { data: savedProfiles = [] } = trpc.voices.getSavedProfilesForProject.useQuery(
@@ -36,12 +57,35 @@ export default function Voices() {
   if (!hasPreselected && savedProfiles.length > 0) {
     const defaultProfile = savedProfiles.find((p) => p.isDefault === 1);
     if (defaultProfile) {
-      setSelectedVoice(defaultProfile.voiceId);
-      setSpeed(defaultProfile.speed ?? 1.2);
+      setSelectedVoice(normalizeVoiceId(defaultProfile.voiceId));
+      setSpeed(defaultProfile.speed ?? 1.0);
       setPitch(defaultProfile.pitch ?? 1.0);
     }
     setHasPreselected(true);
   }
+
+  const stopCurrentPreview = () => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+      audio.src = "";
+      audioRef.current = null;
+    }
+    setPlayingVoiceId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      requestedPreviewRef.current = null;
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        audio.src = "";
+      }
+      audioRef.current = null;
+    };
+  }, []);
 
   const saveProfileMutation = trpc.voices.saveProfile.useMutation({
     onSuccess: () => {
@@ -52,11 +96,42 @@ export default function Voices() {
   });
 
   const previewMutation = trpc.voices.preview.useMutation({
-    onSuccess: ({ url }) => {
+    onSuccess: ({ url }, variables) => {
+      const requested = requestedPreviewRef.current;
+      if (!requested || requested.voiceId !== variables.voiceId || requested.speed !== variables.speed) return;
+
       const audio = new Audio(`${window.location.origin}${url}`);
-      audio.play().catch(() => toast.error("Could not play voice preview"));
+      audioRef.current = audio;
+      setLoadingVoiceId(null);
+      setPlayingVoiceId(variables.voiceId);
+
+      audio.onended = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setPlayingVoiceId(null);
+        }
+      };
+      audio.onerror = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setPlayingVoiceId(null);
+        }
+      };
+      audio.play().catch(() => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setPlayingVoiceId(null);
+        }
+        toast.error("Could not play voice preview");
+      });
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e, variables) => {
+      const requested = requestedPreviewRef.current;
+      if (requested?.voiceId === variables?.voiceId) {
+        setLoadingVoiceId(null);
+      }
+      toast.error(e.message);
+    },
   });
 
   const handleSave = () => {
@@ -73,6 +148,10 @@ export default function Voices() {
   };
 
   const handlePreview = (voiceId: string) => {
+    if (loadingVoiceId === voiceId || playingVoiceId === voiceId) return;
+    stopCurrentPreview();
+    requestedPreviewRef.current = { voiceId, speed };
+    setLoadingVoiceId(voiceId);
     previewMutation.mutate({ voiceId, speed });
   };
 
@@ -93,6 +172,8 @@ export default function Voices() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {voices.map(voice => {
               const isSelected = selectedVoice === voice.id;
+              const isLoading = loadingVoiceId === voice.id;
+              const isPlaying = playingVoiceId === voice.id;
               return (
                 <button
                   key={voice.id}
@@ -133,10 +214,19 @@ export default function Voices() {
                             handlePreview(voice.id);
                           }
                         }}
-                        className="w-8 h-8 rounded-lg border border-border/50 bg-muted/20 hover:bg-primary/10 hover:border-primary/40 flex items-center justify-center"
-                        aria-label={`Play ${voice.name} preview`}
+                        className={`w-8 h-8 rounded-lg border border-border/50 bg-muted/20 hover:bg-primary/10 hover:border-primary/40 flex items-center justify-center ${
+                          isLoading || isPlaying ? "border-primary/60 bg-primary/15 text-primary" : ""
+                        }`}
+                        aria-disabled={isLoading || isPlaying}
+                        aria-label={isPlaying ? `${voice.name} preview playing` : `Play ${voice.name} preview`}
                       >
-                        <Play className="w-3.5 h-3.5" />
+                        {isLoading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : isPlaying ? (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
                       </span>
                       {isSelected && (
                         <div className="w-5 h-5 rounded-full bg-primary flex items-center justify-center">
@@ -181,7 +271,7 @@ export default function Voices() {
               />
               <div className="flex justify-between text-[10px] text-muted-foreground">
                 <span>0.5x Slow</span>
-                <span className="text-primary font-medium">1.2x Recommended</span>
+                <span className="text-primary font-medium">1.0x Recommended</span>
                 <span>2.0x Fast</span>
               </div>
             </div>
@@ -241,9 +331,9 @@ export default function Voices() {
           <div className="glass-card p-4 space-y-2">
             <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Tips</h3>
             <ul className="text-xs text-muted-foreground space-y-1.5">
-              <li>• <strong className="text-foreground">1.2x speed</strong> is the sweet spot — natural but not slow</li>
-              <li>• <strong className="text-foreground">am_onyx</strong> works best for authority-driven content</li>
-              <li>• <strong className="text-foreground">bm_george</strong> suits professional services well</li>
+              <li>• <strong className="text-foreground">1.0x speed</strong> keeps narration natural</li>
+              <li>• <strong className="text-foreground">Coral</strong> works best for conversational videos</li>
+              <li>• <strong className="text-foreground">Cedar</strong> suits professional services well</li>
               <li>• Keep pitch at 1.0 unless you need a specific effect</li>
             </ul>
           </div>

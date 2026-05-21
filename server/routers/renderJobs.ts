@@ -43,6 +43,7 @@ export const renderJobsRouter = router({
         avatarEngine: z.enum(["animated", "sadtalker", "heygen"]).default("animated"),
         theme: z.enum(["agency", "tech", "cinematic", "bold", "educational", "neon", "minimal", "auto"]).default("auto"),
         websiteUrl: z.string().url().optional().or(z.literal("")),
+        localMediaAssetIds: z.array(z.number()).max(50).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -51,10 +52,11 @@ export const renderJobsRouter = router({
 
       const result = await createRenderJob({
         ...input,
-        voiceId: input.voiceId || "am_liam",
+        voiceId: input.voiceId || "coral",
         voiceSpeed: input.voiceSpeed ?? 1.0,
         quality: input.quality,
         websiteUrl: input.websiteUrl || undefined,
+        localMediaAssetIds: input.localMediaAssetIds?.length ? input.localMediaAssetIds : undefined,
         userId: ctx.user.id,
         status: "queued",
         currentStage: "queued",
@@ -85,6 +87,7 @@ export const renderJobsRouter = router({
         avatarEngine: z.enum(["animated", "sadtalker", "heygen"]).default("animated"),
         theme: z.enum(["agency", "tech", "cinematic", "bold", "educational", "neon", "minimal", "auto"]).default("auto"),
         websiteUrl: z.string().url().optional().or(z.literal("")),
+        localMediaAssetIds: z.array(z.number()).max(50).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -98,10 +101,11 @@ export const renderJobsRouter = router({
         const result = await createRenderJob({
           ...shared,
           format,
-          voiceId: shared.voiceId || "am_liam",
+          voiceId: shared.voiceId || "coral",
           voiceSpeed: shared.voiceSpeed ?? 1.0,
           quality: shared.quality,
           websiteUrl: shared.websiteUrl || undefined,
+          localMediaAssetIds: shared.localMediaAssetIds?.length ? shared.localMediaAssetIds : undefined,
           userId: ctx.user.id,
           status: "queued",
           currentStage: "queued",
@@ -167,10 +171,11 @@ export const renderJobsRouter = router({
         projectId: original.projectId,
         scriptId: original.scriptId,
         userId: ctx.user.id,
-        voiceId: original.voiceId ?? "am_liam",
+        voiceId: original.voiceId ?? "coral",
         voiceSpeed: original.voiceSpeed ?? 1.0,
         format: (original.format ?? "16:9") as "16:9" | "9:16" | "1:1",
         quality: (original.quality ?? "high") as "preview" | "draft" | "high",
+        localMediaAssetIds: original.localMediaAssetIds ?? undefined,
         status: "queued",
         currentStage: "queued",
         stageMessage: "Waiting in queue...",

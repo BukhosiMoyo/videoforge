@@ -121,9 +121,8 @@ cd /home/ubuntu/videoforge
 # Install dependencies
 pnpm install
 
-# Required environment variables (injected automatically by Manus platform):
-# DATABASE_URL, JWT_SECRET, VITE_APP_ID, OAUTH_SERVER_URL, VITE_OAUTH_PORTAL_URL
-# BUILT_IN_FORGE_API_KEY, BUILT_IN_FORGE_API_URL (for LLM features)
+# Create .env, start Docker MySQL, and run migrations
+pnpm setup:local
 
 # Run dev server
 pnpm dev
@@ -136,6 +135,8 @@ npx tsc --noEmit
 ```
 
 For a local Docker database instead of the cloud DB, see `docs/DATABASE.md`.
+
+For local use without Manus OAuth, choose **Local Dev Auto-Login**. AI generation and rendering require `OPENAI_API` or `OPENAI_API_KEY` in `.env`.
 
 ---
 

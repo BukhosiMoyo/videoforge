@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { Globe, ListChecks, Loader2, PencilLine, Sparkles } from "lucide-react";
+import { FileUp, Globe, ListChecks, Loader2, PencilLine, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import type { RoadmapFormat, RoadmapPriority, RoadmapSuggestion } from "@shared/roadmap";
 import { trpc } from "@/lib/trpc";
@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
-type Source = "website" | "ideas" | "manual";
+type Source = "website" | "sitemap" | "ideas" | "manual";
 type ManualStatus = "none" | "draft" | "approved";
 
 const formats: RoadmapFormat[] = ["16:9", "9:16", "1:1"];
@@ -38,6 +38,8 @@ export default function RoadmapBuilder({ projectId }: { projectId: number }) {
   const utils = trpc.useUtils();
   const [source, setSource] = useState<Source | null>(null);
   const [websiteUrl, setWebsiteUrl] = useState("");
+  const [sitemapXml, setSitemapXml] = useState("");
+  const [sitemapFileName, setSitemapFileName] = useState("");
   const [ideasText, setIdeasText] = useState("");
   const [suggestions, setSuggestions] = useState<RoadmapSuggestion[]>([]);
   const [manualItem, setManualItem] = useState<RoadmapSuggestion>(emptyManualItem);
@@ -46,6 +48,8 @@ export default function RoadmapBuilder({ projectId }: { projectId: number }) {
   useEffect(() => {
     setSource(null);
     setWebsiteUrl("");
+    setSitemapXml("");
+    setSitemapFileName("");
     setIdeasText("");
     setSuggestions([]);
     setManualItem(emptyManualItem);
@@ -55,6 +59,10 @@ export default function RoadmapBuilder({ projectId }: { projectId: number }) {
   const refreshRoadmap = () => utils.roadmap.listByProject.invalidate({ projectId });
 
   const websiteMutation = trpc.roadmap.suggestFromWebsite.useMutation({
+    onSuccess: setSuggestions,
+    onError: (error) => toast.error(error.message),
+  });
+  const sitemapMutation = trpc.roadmap.suggestFromSitemapUpload.useMutation({
     onSuccess: setSuggestions,
     onError: (error) => toast.error(error.message),
   });
@@ -77,12 +85,26 @@ export default function RoadmapBuilder({ projectId }: { projectId: number }) {
     onError: (error) => toast.error(error.message),
   });
 
-  const isGenerating = websiteMutation.isPending || ideasMutation.isPending;
+  const isGenerating = websiteMutation.isPending || sitemapMutation.isPending || ideasMutation.isPending;
   const selectedCount = suggestions.filter((suggestion) => suggestion.selected).length;
 
   function resetSource(nextSource: Source) {
     setSource(nextSource);
     setSuggestions([]);
+  }
+
+  async function readSitemapFile(file: File | undefined) {
+    if (!file) {
+      setSitemapXml("");
+      setSitemapFileName("");
+      return;
+    }
+    try {
+      setSitemapXml(await file.text());
+      setSitemapFileName(file.name);
+    } catch {
+      toast.error("Could not read sitemap");
+    }
   }
 
   function updateSuggestion(index: number, patch: Partial<RoadmapSuggestion>) {
@@ -111,6 +133,9 @@ export default function RoadmapBuilder({ projectId }: { projectId: number }) {
     if (source === "website") {
       websiteMutation.mutate({ projectId, websiteUrl: websiteUrl.trim() || undefined });
     }
+    if (source === "sitemap") {
+      sitemapMutation.mutate({ projectId, sitemapXml, websiteUrl: websiteUrl.trim() || undefined });
+    }
     if (source === "ideas") {
       ideasMutation.mutate({ projectId, ideasText });
     }
@@ -118,6 +143,7 @@ export default function RoadmapBuilder({ projectId }: { projectId: number }) {
 
   function canGenerate() {
     if (source === "website") return true;
+    if (source === "sitemap") return sitemapXml.trim().length > 0;
     if (source === "ideas") return ideasText.trim().length > 0;
     return false;
   }
@@ -134,12 +160,18 @@ export default function RoadmapBuilder({ projectId }: { projectId: number }) {
         </div>
       </div>
 
-      <div className="grid gap-3 md:grid-cols-3">
+      <div className="grid gap-3 md:grid-cols-4">
         <SourceButton
           active={source === "website"}
           icon={<Globe className="w-4 h-4" />}
           label="Scan my website"
           onClick={() => resetSource("website")}
+        />
+        <SourceButton
+          active={source === "sitemap"}
+          icon={<FileUp className="w-4 h-4" />}
+          label="Upload sitemap"
+          onClick={() => resetSource("sitemap")}
         />
         <SourceButton
           active={source === "ideas"}
@@ -164,6 +196,25 @@ export default function RoadmapBuilder({ projectId }: { projectId: number }) {
             onChange={(event) => setWebsiteUrl(event.target.value)}
             placeholder="https://example.com"
           />
+          <Button onClick={generateSuggestions} disabled={isGenerating || !canGenerate()} className="w-full gap-2">
+            {isGenerating && <Loader2 className="w-4 h-4 animate-spin" />}
+            Generate suggestions
+          </Button>
+        </div>
+      )}
+
+      {source === "sitemap" && suggestions.length === 0 && (
+        <div className="space-y-3 max-w-xl mx-auto">
+          <Label htmlFor="roadmap-sitemap">XML sitemap</Label>
+          <Input
+            id="roadmap-sitemap"
+            type="file"
+            accept=".xml,application/xml,text/xml"
+            onChange={(event) => void readSitemapFile(event.target.files?.[0])}
+          />
+          {sitemapFileName && (
+            <p className="text-xs text-muted-foreground truncate">{sitemapFileName}</p>
+          )}
           <Button onClick={generateSuggestions} disabled={isGenerating || !canGenerate()} className="w-full gap-2">
             {isGenerating && <Loader2 className="w-4 h-4 animate-spin" />}
             Generate suggestions
@@ -211,7 +262,7 @@ export default function RoadmapBuilder({ projectId }: { projectId: number }) {
               <Button
                 onClick={() => saveSuggestions.mutate({
                   projectId,
-                  source: source === "website" ? "website" : "ideas",
+                  source: source === "ideas" ? "ideas" : "website",
                   suggestions,
                 })}
                 disabled={selectedCount === 0 || saveSuggestions.isPending}
@@ -291,6 +342,12 @@ function SuggestionEditor({
           className="font-semibold"
         />
       </div>
+      <Input
+        value={suggestion.pageUrl ?? ""}
+        onChange={(event) => onChange({ pageUrl: event.target.value })}
+        placeholder="Page URL"
+        className="font-mono text-xs"
+      />
       <div className="grid gap-3 md:grid-cols-[1fr_160px]">
         <Textarea
           value={suggestion.videoGoal}

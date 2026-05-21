@@ -267,6 +267,7 @@ ${input.extraInstructions ? `\nExtra instructions from the user: ${input.extraIn
 
 Use the project context and roadmap details above. ${getProjectIndustryGuidance(projectContext)}
 Do not assume an agency, coaching offer, lead-generation service, or consultation funnel unless the project context explicitly indicates that.
+Open with a direct question or problem hook. Keep the narration natural and unrushed. Make visual notes specific enough for the renderer to vary backgrounds, infographics, dashboards, reports, people, product/action shots, and CTA moments across the video.
 
 Return JSON with this exact structure:
 {

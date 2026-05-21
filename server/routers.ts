@@ -10,6 +10,8 @@ import { videosRouter } from "./routers/videos";
 import { roadmapRouter } from "./routers/roadmap";
 import { presenterRouter } from "./routers/presenter";
 import { seedRouter } from "./routers/seed";
+import { batchRendersRouter } from "./routers/batchRenders";
+import { mediaAssetsRouter } from "./routers/mediaAssets";
 
 export const appRouter = router({
   system: systemRouter,
@@ -31,6 +33,8 @@ export const appRouter = router({
   roadmap: roadmapRouter,
   presenter: presenterRouter,
   seed: seedRouter,
+  batchRenders: batchRendersRouter,
+  mediaAssets: mediaAssetsRouter,
 });
 
 export type AppRouter = typeof appRouter;

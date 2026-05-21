@@ -1,4 +1,4 @@
-import { eq, desc, and, isNull } from "drizzle-orm";
+import { eq, desc, and, isNull, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   InsertUser, users,
@@ -8,6 +8,7 @@ import {
   voiceProfiles, InsertVoiceProfile,
   renderJobs, InsertRenderJob,
   videos, InsertVideo,
+  projectMediaAssets, InsertProjectMediaAsset,
   roadmapPages, InsertRoadmapPage,
   presenterProfiles, InsertPresenterProfile,
 } from "../drizzle/schema";
@@ -171,6 +172,15 @@ export async function getVoiceProfiles(userId: number) {
 export async function createVoiceProfile(data: InsertVoiceProfile) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
+  if (data.isDefault === 1) {
+    const projectScope = data.projectId == null
+      ? isNull(voiceProfiles.projectId)
+      : eq(voiceProfiles.projectId, data.projectId);
+    await db
+      .update(voiceProfiles)
+      .set({ isDefault: 0 })
+      .where(and(eq(voiceProfiles.userId, data.userId), projectScope));
+  }
   await db.insert(voiceProfiles).values(data);
 }
 
@@ -218,12 +228,60 @@ export async function updateRenderJob(id: number, data: Partial<InsertRenderJob>
   await db.update(renderJobs).set(data).where(eq(renderJobs.id, id));
 }
 
-// ─── Videos ───────────────────────────────────────────────────────────────────
+// ─── Project Media Assets ────────────────────────────────────────────────────
 
-export async function getVideos(userId: number) {
+export async function getProjectMediaAssetsByProject(projectId: number, userId: number) {
   const db = await getDb();
   if (!db) return [];
-  return db.select().from(videos).where(eq(videos.userId, userId)).orderBy(desc(videos.createdAt));
+  return db
+    .select()
+    .from(projectMediaAssets)
+    .where(and(eq(projectMediaAssets.projectId, projectId), eq(projectMediaAssets.userId, userId)))
+    .orderBy(desc(projectMediaAssets.createdAt));
+}
+
+export async function getProjectMediaAssetById(id: number) {
+  const db = await getDb();
+  if (!db) return undefined;
+  const result = await db.select().from(projectMediaAssets).where(eq(projectMediaAssets.id, id)).limit(1);
+  return result[0];
+}
+
+export async function getProjectMediaAssetsByIds(ids: number[], userId: number, projectId?: number) {
+  const db = await getDb();
+  if (!db || ids.length === 0) return [];
+  return db
+    .select()
+    .from(projectMediaAssets)
+    .where(and(
+      inArray(projectMediaAssets.id, ids),
+      eq(projectMediaAssets.userId, userId),
+      ...(projectId == null ? [] : [eq(projectMediaAssets.projectId, projectId)])
+    ))
+    .orderBy(desc(projectMediaAssets.createdAt));
+}
+
+export async function createProjectMediaAsset(data: InsertProjectMediaAsset) {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+  const [result] = await db.insert(projectMediaAssets).values(data);
+  const insertId = (result as any).insertId as number;
+  const [created] = await db.select().from(projectMediaAssets).where(eq(projectMediaAssets.id, insertId)).limit(1);
+  return created;
+}
+
+export async function deleteProjectMediaAsset(id: number) {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+  await db.delete(projectMediaAssets).where(eq(projectMediaAssets.id, id));
+}
+
+// ─── Videos ───────────────────────────────────────────────────────────────────
+
+export async function getVideos(userId: number, status: "active" | "archived" = "active") {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(videos).where(and(eq(videos.userId, userId), eq(videos.status, status))).orderBy(desc(videos.createdAt));
 }
 
 export async function getVideoById(id: number) {
@@ -233,10 +291,10 @@ export async function getVideoById(id: number) {
   return result[0];
 }
 
-export async function getVideosByProject(projectId: number) {
+export async function getVideosByProject(projectId: number, status: "active" | "archived" = "active") {
   const db = await getDb();
   if (!db) return [];
-  return db.select().from(videos).where(eq(videos.projectId, projectId)).orderBy(desc(videos.createdAt));
+  return db.select().from(videos).where(and(eq(videos.projectId, projectId), eq(videos.status, status))).orderBy(desc(videos.createdAt));
 }
 
 export async function createVideo(data: InsertVideo) {
@@ -256,6 +314,15 @@ export async function deleteVideo(id: number) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
   await db.delete(videos).where(eq(videos.id, id));
+}
+
+export async function archiveVideosByProject(projectId: number, userId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+  await db
+    .update(videos)
+    .set({ status: "archived" })
+    .where(and(eq(videos.projectId, projectId), eq(videos.userId, userId), eq(videos.status, "active")));
 }
 
 // ─── Roadmap Pages ────────────────────────────────────────────────────────────

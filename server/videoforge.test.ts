@@ -66,6 +66,12 @@ vi.mock("./db", () => ({
   getRenderJobById: vi.fn().mockResolvedValue(undefined),
   createRenderJob: vi.fn().mockResolvedValue({ insertId: 30 }),
   updateRenderJob: vi.fn().mockResolvedValue(undefined),
+  // Project Media Assets
+  getProjectMediaAssetsByProject: vi.fn().mockResolvedValue([]),
+  getProjectMediaAssetById: vi.fn().mockResolvedValue(undefined),
+  getProjectMediaAssetsByIds: vi.fn().mockResolvedValue([]),
+  createProjectMediaAsset: vi.fn().mockResolvedValue(undefined),
+  deleteProjectMediaAsset: vi.fn().mockResolvedValue(undefined),
   // Videos
   getVideos: vi.fn().mockResolvedValue([]),
   getVideosByProject: vi.fn().mockResolvedValue([]),
@@ -73,6 +79,7 @@ vi.mock("./db", () => ({
   createVideo: vi.fn().mockResolvedValue({ insertId: 40 }),
   updateVideo: vi.fn().mockResolvedValue(undefined),
   deleteVideo: vi.fn().mockResolvedValue(undefined),
+  archiveVideosByProject: vi.fn().mockResolvedValue(undefined),
   // Roadmap
   getRoadmapPages: vi.fn().mockResolvedValue([]),
   getRoadmapPagesByProject: vi.fn().mockResolvedValue([]),
@@ -196,6 +203,48 @@ describe("projects.create", () => {
   });
 });
 
+describe("projects.getVideoContext", () => {
+  it("returns project-aware context for the current user's project", async () => {
+    const { getProjectById } = await import("./db");
+    vi.mocked(getProjectById).mockResolvedValueOnce({
+      id: 1,
+      userId: 1,
+      name: "Bright Smile Dental",
+      websiteUrl: "https://brightsmile.example",
+      logoUrl: null,
+      socialLinks: null,
+      ctaText: "Schedule a visit",
+      pageUrl: null,
+      pageSlug: null,
+      localFolderPath: null,
+      brandPrimary: "#2F80ED",
+      brandSecondary: null,
+      brandBackground: null,
+      tone: "calm",
+      targetAudience: "families and patients",
+      conversionGoal: "help patients understand treatment options",
+      description: "A dental practice focused on patient education.",
+      musicMood: null,
+      defaultFormats: null,
+      defaultRenderQuality: null,
+      status: "active",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const caller = appRouter.createCaller(makeCtx());
+    const result = await caller.projects.getVideoContext({ projectId: 1 });
+
+    expect(result).toMatchObject({
+      name: "Bright Smile Dental",
+      inferredIndustry: "dental",
+      targetAudience: "families and patients",
+      conversionGoal: "help patients understand treatment options",
+      brand: { primaryColor: "#2F80ED", ctaText: "Schedule a visit" },
+    });
+  });
+});
+
 // ─── Scripts ──────────────────────────────────────────────────────────────────
 
 describe("scripts.listByProject", () => {
@@ -309,7 +358,7 @@ describe("renderJobs.create", () => {
         scriptId: 10,
         format: "16:9",
         quality: "draft",
-        voiceId: "am_liam",
+        voiceId: "coral",
         voiceSpeed: 1,
         status: "queued",
         userId: 1,

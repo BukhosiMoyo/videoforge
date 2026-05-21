@@ -3,6 +3,7 @@ import { protectedProcedure, router } from "../_core/trpc";
 import {
   createVideo,
   deleteVideo,
+  archiveVideosByProject,
   getVideos,
   getVideosByProject,
   updateVideo,
@@ -15,15 +16,19 @@ import {
   requireRenderJobAccess,
   requireVideoAccess,
 } from "../_core/access";
+import { buildProjectVideoContext } from "../_core/projectContext";
+import { ensureYoutubeMetadataForVideo } from "../_core/youtubeMetadata";
 
 export const videosRouter = router({
-  list: protectedProcedure.query(({ ctx }) => getVideos(ctx.user.id)),
+  list: protectedProcedure
+    .input(z.object({ status: z.enum(["active", "archived"]).optional() }).optional())
+    .query(({ ctx, input }) => getVideos(ctx.user.id, input?.status ?? "active")),
 
   listByProject: protectedProcedure
-    .input(z.object({ projectId: z.number() }))
+    .input(z.object({ projectId: z.number(), status: z.enum(["active", "archived"]).optional() }))
     .query(async ({ ctx, input }) => {
       await requireProjectAccess(input.projectId, ctx.user.id);
-      const projectVideos = await getVideosByProject(input.projectId);
+      const projectVideos = await getVideosByProject(input.projectId, input.status ?? "active");
       return projectVideos.filter((video) => video.userId === ctx.user.id);
     }),
 
@@ -63,6 +68,8 @@ export const videosRouter = router({
         voiceId: z.string().optional(),
         pageSlug: z.string().optional(),
         notes: z.string().optional(),
+        youtubeTitle: z.string().optional(),
+        youtubeDescription: z.string().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -80,12 +87,43 @@ export const videosRouter = router({
         title: z.string().optional(),
         notes: z.string().optional(),
         thumbnailStorageKey: z.string().optional(),
+        youtubeTitle: z.string().optional(),
+        youtubeDescription: z.string().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
       await requireVideoAccess(input.id, ctx.user.id);
       const { id, ...data } = input;
       return updateVideo(id, data);
+    }),
+
+  generateYoutubeMetadata: protectedProcedure
+    .input(z.object({ videoId: z.number(), force: z.boolean().optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const video = await requireVideoAccess(input.videoId, ctx.user.id);
+      const context = await buildProjectVideoContext(video.projectId, ctx.user.id);
+      return ensureYoutubeMetadataForVideo(video, context, input.force ?? false);
+    }),
+
+  archive: protectedProcedure
+    .input(z.object({ id: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      await requireVideoAccess(input.id, ctx.user.id);
+      return updateVideo(input.id, { status: "archived" });
+    }),
+
+  restore: protectedProcedure
+    .input(z.object({ id: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      await requireVideoAccess(input.id, ctx.user.id);
+      return updateVideo(input.id, { status: "active" });
+    }),
+
+  archiveAllByProject: protectedProcedure
+    .input(z.object({ projectId: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      await requireProjectAccess(input.projectId, ctx.user.id);
+      return archiveVideosByProject(input.projectId, ctx.user.id);
     }),
 
   delete: protectedProcedure

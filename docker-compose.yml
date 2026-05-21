@@ -1,0 +1,20 @@
+services:
+  db:
+    image: mysql:8
+    container_name: videoforge-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: videoforge
+      MYSQL_DATABASE: videoforge
+    ports:
+      - "3306:3306"
+    volumes:
+      - videoforge-mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  videoforge-mysql:

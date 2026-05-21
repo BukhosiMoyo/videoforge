@@ -3,7 +3,8 @@ import { trpc } from "@/lib/trpc";
 import {
   Film, Download, Trash2, Play, X, Monitor, Smartphone,
   Square, Search, Clock, HardDrive, Calendar, Clapperboard,
-  FileText, ChevronDown, ChevronUp, LayoutGrid, List
+  FileText, ChevronDown, ChevronUp, LayoutGrid, List, Archive, RotateCcw,
+  Youtube, Copy
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "sonner";
 import { formatDistanceToNow, format } from "date-fns";
 import { useParams } from "wouter";
@@ -37,7 +39,15 @@ type Video = {
   voiceId: string | null;
   pageSlug: string | null;
   notes: string | null;
+  youtubeTitle: string | null;
+  youtubeDescription: string | null;
+  status: "active" | "archived" | null;
   updatedAt: Date;
+};
+
+type YoutubeMetadata = {
+  youtubeTitle: string;
+  youtubeDescription: string;
 };
 
 function formatDuration(s: number | null) {
@@ -142,17 +152,60 @@ export default function VideoLibrary() {
   const [selectedVideo, setSelectedVideo] = useState<Video | null>(null);
   const [filterFormat, setFilterFormat] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [status, setStatus] = useState<"active" | "archived">("active");
+  const [seoVideo, setSeoVideo] = useState<Video | null>(null);
+  const [seoMetadata, setSeoMetadata] = useState<Record<number, YoutubeMetadata>>({});
 
   const utils = trpc.useUtils();
-  const { data: videos = [], isLoading } = trpc.videos.listByProject.useQuery(
-    { projectId },
+  const { data: activeVideos = [], isLoading: isLoadingActive } = trpc.videos.listByProject.useQuery(
+    { projectId, status: "active" },
     { enabled: !!projectId }
   );
+  const { data: archivedVideos = [], isLoading: isLoadingArchived } = trpc.videos.listByProject.useQuery(
+    { projectId, status: "archived" },
+    { enabled: !!projectId }
+  );
+  const videos = status === "active" ? activeVideos : archivedVideos;
+  const isLoading = status === "active" ? isLoadingActive : isLoadingArchived;
 
   const deleteMutation = trpc.videos.delete.useMutation({
     onSuccess: () => {
-      utils.videos.listByProject.invalidate({ projectId });
+      utils.videos.listByProject.invalidate();
       toast.success("Video removed from library");
+    },
+    onError: (err: { message: string }) => toast.error(err.message),
+  });
+
+  const archiveMutation = trpc.videos.archive.useMutation({
+    onSuccess: () => {
+      utils.videos.listByProject.invalidate();
+      toast.success("Video archived");
+    },
+    onError: (err: { message: string }) => toast.error(err.message),
+  });
+
+  const restoreMutation = trpc.videos.restore.useMutation({
+    onSuccess: () => {
+      utils.videos.listByProject.invalidate();
+      toast.success("Video restored");
+    },
+    onError: (err: { message: string }) => toast.error(err.message),
+  });
+
+  const archiveAllMutation = trpc.videos.archiveAllByProject.useMutation({
+    onSuccess: () => {
+      utils.videos.listByProject.invalidate();
+      setStatus("archived");
+      toast.success("Videos archived");
+    },
+    onError: (err: { message: string }) => toast.error(err.message),
+  });
+
+  const youtubeMetadataMutation = trpc.videos.generateYoutubeMetadata.useMutation({
+    onSuccess: (data, variables) => {
+      setSeoMetadata(prev => ({ ...prev, [variables.videoId]: data }));
+      utils.videos.listByProject.invalidate();
+      toast.success("YouTube metadata ready");
     },
     onError: (err: { message: string }) => toast.error(err.message),
   });
@@ -179,6 +232,36 @@ export default function VideoLibrary() {
     }
   };
 
+  const handleYoutubeMetadata = (video: Video) => {
+    setSeoVideo(video);
+    if (video.youtubeTitle && video.youtubeDescription) {
+      setSeoMetadata(prev => ({
+        ...prev,
+        [video.id]: {
+          youtubeTitle: video.youtubeTitle!,
+          youtubeDescription: video.youtubeDescription!,
+        },
+      }));
+      return;
+    }
+    youtubeMetadataMutation.mutate({ videoId: video.id });
+  };
+
+  const handleCopy = async (value: string, label: string) => {
+    await navigator.clipboard.writeText(value);
+    toast.success(`${label} copied`);
+  };
+
+  const handleDownloadYoutubeZip = () => {
+    const a = document.createElement("a");
+    a.href = `/api/videos/project/${projectId}/youtube-export.zip?status=${status}`;
+    a.download = `youtube-${status}-export.zip`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    toast.success("Preparing ZIP export");
+  };
+
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-6xl mx-auto">
       {/* Header */}
@@ -199,6 +282,21 @@ export default function VideoLibrary() {
           />
         </div>
         <div className="flex gap-2">
+          {(["active", "archived"] as const).map(value => (
+            <button
+              key={value}
+              onClick={() => setStatus(value)}
+              className={`text-xs px-3 py-1.5 rounded-full font-medium transition-all ${
+                status === value
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {value === "active" ? "Active" : "Archived"}
+            </button>
+          ))}
+        </div>
+        <div className="flex gap-2">
           {[null, "16:9", "9:16", "1:1"].map(fmt => (
             <button
               key={fmt ?? "all"}
@@ -213,6 +311,33 @@ export default function VideoLibrary() {
             </button>
           ))}
         </div>
+        {status === "active" && activeVideos.length > 0 && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5 text-xs h-8"
+            disabled={archiveAllMutation.isPending}
+            onClick={() => {
+              if (confirm("Archive all active videos?")) {
+                archiveAllMutation.mutate({ projectId });
+              }
+            }}
+          >
+            <Archive className="w-3.5 h-3.5" />
+            Archive all
+          </Button>
+        )}
+        {videos.length > 0 && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5 text-xs h-8"
+            onClick={handleDownloadYoutubeZip}
+          >
+            <Download className="w-3.5 h-3.5" />
+            Download ZIP
+          </Button>
+        )}
         <div className="flex bg-muted/50 p-1 rounded-lg">
           <button
             onClick={() => setViewMode("grid")}
@@ -246,13 +371,17 @@ export default function VideoLibrary() {
           </div>
           <div>
             <h3 className="font-bold text-lg">
-              {videos.length === 0 ? "No videos yet" : "No results"}
-            </h3>
-            <p className="text-sm text-muted-foreground mt-1">
               {videos.length === 0
-                ? "Completed render jobs will appear here automatically."
-                : "Try adjusting your search or filter."}
-            </p>
+                ? status === "active"
+                  ? "No videos yet for this project."
+                  : "No archived videos."
+                : "No results"}
+            </h3>
+            {videos.length > 0 && (
+              <p className="text-sm text-muted-foreground mt-1">
+                Try adjusting your search or filter.
+              </p>
+            )}
           </div>
         </div>
       ) : (
@@ -260,6 +389,7 @@ export default function VideoLibrary() {
           {filtered.map(video => {
             const FormatIcon = FORMAT_ICONS[video.format ?? "16:9"] ?? Film;
             const hasFile = !!(video.localPath || video.storageKey);
+            const archiveActionLabel = status === "active" ? "Archive" : "Restore";
 
             return (
               <div key={video.id} className={`glass-card overflow-hidden group flex ${viewMode === "grid" ? "flex-col" : "flex-row h-36"}`}>
@@ -330,7 +460,7 @@ export default function VideoLibrary() {
                   )}
 
                   {/* Action buttons — always visible */}
-                  <div className={`flex gap-2 mt-auto pt-1 ${viewMode === "list" ? "max-w-md" : ""}`}>
+                  <div className={`flex gap-1.5 mt-auto pt-1 ${viewMode === "list" ? "max-w-md" : ""}`}>
                     <Button
                       variant="default"
                       size="sm"
@@ -341,28 +471,79 @@ export default function VideoLibrary() {
                       {hasFile ? "Play" : "View Script"}
                     </Button>
 
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="flex-1 gap-1.5 text-xs h-8"
-                      onClick={() => handleDownload(video)}
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Download
-                    </Button>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          aria-label="Download"
+                          className="h-8 w-8 flex-shrink-0"
+                          onClick={() => handleDownload(video)}
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Download</TooltipContent>
+                    </Tooltip>
 
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 text-muted-foreground hover:text-destructive flex-shrink-0"
-                      onClick={() => {
-                        if (confirm(`Remove "${video.title}" from library?`)) {
-                          deleteMutation.mutate({ id: video.id });
-                        }
-                      }}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </Button>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="YouTube metadata"
+                          className="h-8 w-8 text-muted-foreground hover:text-foreground flex-shrink-0"
+                          onClick={() => handleYoutubeMetadata(video)}
+                        >
+                          <Youtube className="w-3.5 h-3.5" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>YouTube metadata</TooltipContent>
+                    </Tooltip>
+
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={archiveActionLabel}
+                          className="h-8 w-8 text-muted-foreground hover:text-foreground flex-shrink-0"
+                          onClick={() => {
+                            if (status === "active") {
+                              archiveMutation.mutate({ id: video.id });
+                            } else {
+                              restoreMutation.mutate({ id: video.id });
+                            }
+                          }}
+                        >
+                          {status === "active" ? (
+                            <Archive className="w-3.5 h-3.5" />
+                          ) : (
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          )}
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>{archiveActionLabel}</TooltipContent>
+                    </Tooltip>
+
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Remove"
+                          className="h-8 w-8 text-muted-foreground hover:text-destructive flex-shrink-0"
+                          onClick={() => {
+                            if (confirm(`Remove "${video.title}" from library?`)) {
+                              deleteMutation.mutate({ id: video.id });
+                            }
+                          }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Remove</TooltipContent>
+                    </Tooltip>
                   </div>
                 </div>
               </div>
@@ -491,6 +672,92 @@ export default function VideoLibrary() {
                   </div>
                 </ScrollArea>
               </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!seoVideo} onOpenChange={() => setSeoVideo(null)}>
+        <DialogContent className="bg-card border-border max-w-2xl">
+          {seoVideo && (() => {
+            const metadata = seoMetadata[seoVideo.id] || (
+              seoVideo.youtubeTitle && seoVideo.youtubeDescription
+                ? {
+                  youtubeTitle: seoVideo.youtubeTitle,
+                  youtubeDescription: seoVideo.youtubeDescription,
+                }
+                : null
+            );
+            const isLoadingMetadata = youtubeMetadataMutation.isPending && youtubeMetadataMutation.variables?.videoId === seoVideo.id;
+
+            return (
+              <div className="space-y-4">
+                <DialogHeader>
+                  <DialogTitle className="text-base font-bold leading-snug">
+                    YouTube Metadata
+                  </DialogTitle>
+                </DialogHeader>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Title</p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 gap-1.5 text-xs"
+                      disabled={!metadata}
+                      onClick={() => metadata && handleCopy(metadata.youtubeTitle, "Title")}
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy
+                    </Button>
+                  </div>
+                  <div className="rounded-lg border border-border bg-muted/20 p-3 text-sm min-h-12">
+                    {metadata?.youtubeTitle || (isLoadingMetadata ? "Generating..." : seoVideo.title)}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Description</p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 gap-1.5 text-xs"
+                      disabled={!metadata}
+                      onClick={() => metadata && handleCopy(metadata.youtubeDescription, "Description")}
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy
+                    </Button>
+                  </div>
+                  <textarea
+                    readOnly
+                    value={metadata?.youtubeDescription || (isLoadingMetadata ? "Generating..." : "")}
+                    className="min-h-64 w-full resize-none rounded-lg border border-border bg-muted/20 p-3 text-sm leading-relaxed outline-none"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <Button
+                    variant="outline"
+                    className="gap-2"
+                    disabled={isLoadingMetadata}
+                    onClick={() => youtubeMetadataMutation.mutate({ videoId: seoVideo.id, force: true })}
+                  >
+                    <Youtube className="w-4 h-4" />
+                    Regenerate
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="gap-2"
+                    onClick={() => setSeoVideo(null)}
+                  >
+                    <X className="w-4 h-4" />
+                    Close
+                  </Button>
+                </div>
+              </div>
             );
           })()}
         </DialogContent>

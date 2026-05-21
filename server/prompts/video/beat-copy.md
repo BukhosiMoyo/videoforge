@@ -33,6 +33,7 @@ Avoid:
 - long sentences
 - paragraphs
 - generic filler like "professional solution" unless it is the clearest option
+- the exact visible label "AI Agent"; use a specific task label instead
 
 Examples:
 

@@ -25,7 +25,7 @@ async function main() {
     projectId: 1,
     scriptId: scriptId,
     userId: 1, 
-    voiceId: "am_liam",
+    voiceId: "coral",
     voiceSpeed: 1.0,
     format: "16:9",
     quality: "draft",
